@@ -1,0 +1,13 @@
+target/
+node_modules/
+test-results/
+playwright-report/
+server/bin/
+server/data/
+server/internal/site/dist/*
+!server/internal/site/dist/.keep
+.env
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

@@ -1,0 +1,17 @@
+services:
+  rokad:
+    build: .
+    ports: ["8080:8080"]
+    environment:
+      DATABASE_URL: postgres://rokad:rokad@db/rokad?sslmode=disable
+      MAIL_URL: "log:"
+      SECURE: "off"
+    depends_on:
+      db: { condition: service_healthy }
+  db:
+    image: postgres:18-alpine
+    environment: { POSTGRES_USER: rokad, POSTGRES_PASSWORD: rokad, POSTGRES_DB: rokad }
+    volumes: ["book:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "rokad"], interval: 3s, retries: 20 }
+volumes:
+  book:

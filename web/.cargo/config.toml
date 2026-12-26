@@ -1,0 +1,2 @@
+[alias]
+bundle = "run --quiet --release -p rokad-bundle --"

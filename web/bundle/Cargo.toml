@@ -1,0 +1,14 @@
+[package]
+name = "rokad-bundle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+brotli = { version = "8", default-features = false, features = ["std"] }
+flate2 = "1"
+wasm-bindgen-cli-support = "=0.2.131"

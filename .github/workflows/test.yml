@@ -1,0 +1,101 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server on SQLite and Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: rokad
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Format and vet
+        run: test -z "$(gofmt -l .)" && go vet ./...
+      - name: Every test, with the race detector
+        run: go test -race ./...
+        env:
+          TEST_POSTGRES: postgres://postgres:rokad@localhost:5432/postgres?sslmode=disable
+      - name: Short fuzzing
+        run: |
+          go test ./internal/money -fuzz FuzzParse -fuzztime 15s
+          go test ./internal/statement -fuzz FuzzRead -fuzztime 15s
+          go test ./internal/statement -fuzz FuzzTidy -fuzztime 15s
+      - name: The API description is current
+        run: go run ./cmd/rokad openapi | diff ../openapi.json -
+
+  web:
+    name: Web app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            web/target
+          key: web-${{ hashFiles('web/Cargo.lock') }}
+      - name: Rust 1.100
+        run: rustup toolchain install 1.100 --profile minimal --component clippy --component rustfmt --target wasm32-unknown-unknown && rustup default 1.100
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --exclude rokad-app --all-targets -- -D warnings
+      - run: cargo clippy -p rokad-app --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --workspace --exclude rokad-app
+
+  browser:
+    name: Browser tests on a desktop and a phone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            web/target
+          key: browser-${{ hashFiles('web/Cargo.lock') }}
+      - name: Rust 1.100
+        run: rustup toolchain install 1.100 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100
+      - run: make build
+      - run: npm ci
+        working-directory: e2e
+      - run: npx playwright test
+        working-directory: e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-tests
+          path: e2e/test-results
