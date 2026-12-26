@@ -60,6 +60,7 @@ pub fn Cover() -> impl IntoView {
     });
     let coding = RwSignal::new(false);
     let sample = Deed::new();
+    Effect::new(|_| document().set_title("Rokad"));
     let peek = move |_| sample.run("POST", "/api/sample".into(), Body::None, move |u: User| app.enter(u, true));
     view! {
         <div class="cover">

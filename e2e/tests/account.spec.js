@@ -114,8 +114,10 @@ test('five wrong codes lock the request and a new code can be asked for', async 
 
 test('sign out, a wrong password, then the right one', async ({ page, person }) => {
   await open(page, 'account')
+  await expect(page).toHaveTitle('Account, Rokad')
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.locator('h1')).toHaveText('Back to your book.')
+  await expect(page).toHaveTitle('Rokad')
   await signIn(page, person.email, 'wrong password')
   await expect(page.locator('.alert')).toHaveText('That email and password do not match.')
   await signIn(page, person.email, person.password)
