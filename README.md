@@ -4,6 +4,8 @@ A cash book for your salary. Rokad (रोकड़) is the Hindi word for cash,
 
 The app lays your salary out as ₹500 notes. A note changes colour when you spend it, save it or set it aside for a bill, so one look tells you where the month went and what is left until payday.
 
+It is live at https://rokad-eight.vercel.app. Press "Look inside with sample figures" to try it without an account.
+
 ![The month page with the sample book](docs/month.png)
 
 ![Month, savings, plan and year on a phone](docs/phone.png)
@@ -40,10 +42,9 @@ docker compose up --build
 
 ## Put it on Vercel
 
-1. Import the repository. Vercel finds the `Dockerfile` and builds it.
-2. In the project settings add the variable `PORT` with the value `8080`.
-3. Under Storage, create a Neon Postgres database and connect it to the project. This adds `DATABASE_URL`.
-4. Redeploy.
+1. Import the repository, choose the preset Container, and add the variable `PORT` with the value `8080`. The first build takes about six minutes.
+2. Add Neon Postgres from the Vercel Marketplace and connect it to the project. This sets `DATABASE_URL`.
+3. Redeploy, so that the server starts with the database.
 
 The site works from here, without emailed codes. To switch them on, add these two variables and redeploy. No code changes are needed.
 

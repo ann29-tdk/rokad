@@ -21,5 +21,4 @@ COPY --from=server /rokad /rokad
 USER 10001:10001
 ENV DATABASE_URL=/data/rokad.db
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/rokad", "health"]
 ENTRYPOINT ["/rokad"]

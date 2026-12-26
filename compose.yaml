@@ -6,6 +6,7 @@ services:
       DATABASE_URL: postgres://rokad:rokad@db/rokad?sslmode=disable
       MAIL_URL: "log:"
       SECURE: "off"
+    healthcheck: { test: ["CMD", "/rokad", "health"], interval: 30s, timeout: 5s }
     depends_on:
       db: { condition: service_healthy }
   db:
