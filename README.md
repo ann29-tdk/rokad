@@ -46,14 +46,13 @@ docker compose up --build
 2. Add Neon Postgres from the Vercel Marketplace and connect it to the project. This sets `DATABASE_URL`.
 3. Redeploy, so that the server starts with the database.
 
-The site works from here, without emailed codes. To switch them on, add these two variables and redeploy. No code changes are needed.
+The site works from here, without emailed codes. To switch them on, add one more variable and redeploy.
 
-| Variable | Example |
+| Variable | Example for Gmail |
 | --- | --- |
-| `MAIL_URL` | `smtps://you%40gmail.com:APPPASSWORD@smtp.gmail.com:465` |
-| `MAIL_FROM` | `Rokad <you@gmail.com>` |
+| `MAIL_URL` | `smtps://you@gmail.com:abcd efgh ijkl mnop@smtp.gmail.com:465` |
 
-For Gmail, create an app password in the Google account settings and write it without spaces. `%40` stands for the `@` in the address.
+`abcd efgh ijkl mnop` stands for an app password, which you create in your Google account. It can stay as Google shows it, with the spaces. When the server accepts the address, "Forgot password" appears on the sign-in page. If the address has a mistake, the site keeps running without email and the log says why.
 
 `vercel.json` runs the server in Singapore, the closest region to India that Neon offers there. Put the database in the same place, or change both.
 
@@ -65,8 +64,8 @@ All settings are environment variables. None of them is needed to try the app on
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on |
 | `DATABASE_URL` | `data/rokad.db` | A file for SQLite, or a `postgres://` address |
-| `MAIL_URL` | none | `smtp://user:password@host:587`, `smtps://user:password@host:465`, `brevo://KEY`, or `log:` to print letters |
-| `MAIL_FROM` | `Rokad <rokad@localhost>` | Sender of the letters |
+| `MAIL_URL` | none | `smtp://user:password@host:587`, `smtps://user:password@host:465`, `brevo://KEY`, or `log:` to print letters. In a password, write `/`, `?`, `#` and `%` as `%2F`, `%3F`, `%23` and `%25` |
+| `MAIL_FROM` | the mailbox in `MAIL_URL` | Sender of the letters, as in `Rokad <you@example.com>` |
 | `VERIFY_EMAIL` | `on`, or `auto` on Vercel | Ask for a code at sign-up. `auto` asks once `MAIL_URL` is set |
 | `SIGNUPS` | `on` | `off` stops new accounts |
 | `SAMPLES` | `on` | `off` hides the sample book |

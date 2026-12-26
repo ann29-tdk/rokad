@@ -156,15 +156,20 @@ func settings(log *slog.Logger) (cfg api.Config, err error) {
 	}
 	var zoneErr, mailErr error
 	cfg.Zone, zoneErr = time.LoadLocation(env("TZ_NAME", "Asia/Kolkata"))
-	cfg.Mail, mailErr = mail.Open(env("MAIL_URL", ""), env("MAIL_FROM", "Rokad <rokad@localhost>"), log)
-	problems = append(problems, zoneErr, mailErr)
+	cfg.Mail, mailErr = mail.Open(env("MAIL_URL", ""), env("MAIL_FROM", ""), log)
+	problems = append(problems, zoneErr)
 	if env("VERIFY_EMAIL", verify) == "auto" {
-		if cfg.VerifyEmail = cfg.Mail != nil; !cfg.VerifyEmail {
+		cfg.VerifyEmail = cfg.Mail != nil
+		switch {
+		case mailErr != nil:
+			log.Error("email and sign-up codes are off", "error", mailErr.Error())
+		case cfg.Mail == nil:
 			log.Warn("sign-up codes are off until MAIL_URL is set")
 		}
-	} else {
-		cfg.VerifyEmail = flag("VERIFY_EMAIL", true)
+		return cfg, errors.Join(problems...)
 	}
+	problems = append(problems, mailErr)
+	cfg.VerifyEmail = flag("VERIFY_EMAIL", true)
 	if cfg.VerifyEmail && cfg.Mail == nil && mailErr == nil {
 		problems = append(problems, errors.New("sign-up codes need MAIL_URL, or set VERIFY_EMAIL=off"))
 	}

@@ -37,6 +37,7 @@ type Sender interface {
 const timeout = 12 * time.Second
 
 func Open(rawURL, from string, log *slog.Logger) (Sender, error) {
+	rawURL = strings.Join(strings.Fields(rawURL), "")
 	if rawURL == "" {
 		return nil, nil
 	}
@@ -47,24 +48,27 @@ func Open(rawURL, from string, log *slog.Logger) (Sender, error) {
 	if err != nil {
 		return nil, errors.New("MAIL_URL is not a valid address")
 	}
+	if u.Scheme != "smtp" && u.Scheme != "smtps" && u.Scheme != "brevo" {
+		return nil, fmt.Errorf("MAIL_URL starts with %q, use smtp, smtps or brevo", u.Scheme)
+	}
+	if from == "" && strings.Contains(u.User.Username(), "@") {
+		from = "Rokad <" + u.User.Username() + ">"
+	}
 	sender, err := netmail.ParseAddress(from)
 	if err != nil {
 		return nil, errors.New("MAIL_FROM must look like Rokad <you@example.com>")
 	}
-	switch u.Scheme {
-	case "smtp", "smtps":
+	if u.Scheme != "brevo" {
 		return newSMTP(u, sender)
-	case "brevo":
-		key := u.Host
-		if u.User != nil {
-			key = u.User.Username()
-		}
-		if key == "" {
-			return nil, errors.New("MAIL_URL needs the key, as in brevo://KEY")
-		}
-		return &Brevo{Key: key, From: sender, Endpoint: "https://api.brevo.com/v3/smtp/email", Client: &http.Client{Timeout: timeout}}, nil
 	}
-	return nil, fmt.Errorf("MAIL_URL starts with %q, use smtp, smtps or brevo", u.Scheme)
+	key := u.Host
+	if u.User != nil {
+		key = u.User.Username()
+	}
+	if key == "" {
+		return nil, errors.New("MAIL_URL needs the key, as in brevo://KEY")
+	}
+	return &Brevo{Key: key, From: sender, Endpoint: "https://api.brevo.com/v3/smtp/email", Client: &http.Client{Timeout: timeout}}, nil
 }
 
 type logSender struct{ log *slog.Logger }
@@ -83,7 +87,7 @@ type SMTP struct {
 	Config   *tls.Config
 }
 
-func newSMTP(u *url.URL, from *netmail.Address) (*SMTP, error) {
+func newSMTP(u *url.URL, from *netmail.Address) (Sender, error) {
 	host, port := u.Hostname(), u.Port()
 	if host == "" {
 		return nil, errors.New("MAIL_URL needs a host, as in smtp://user:pass@host:587")

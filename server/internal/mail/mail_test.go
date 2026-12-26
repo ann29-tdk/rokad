@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	netmail "net/mail"
+	"net/smtp"
 	"net/url"
 	"strings"
 	"testing"
@@ -149,6 +150,37 @@ func TestOpen(t *testing.T) {
 	s, _ := Open("log:", "", slog.New(slog.NewTextHandler(&log, nil)))
 	if s.Send(t.Context(), AlreadyJoined("a@example.com", "A")) != nil || !strings.Contains(log.String(), "already has a cash book") {
 		t.Errorf("log is %s", log.String())
+	}
+}
+
+func TestMailboxAddress(t *testing.T) {
+	for _, address := range []string{
+		"smtps://you%40gmail.com:abcdefghijklmnop@smtp.gmail.com:465",
+		"smtps://you@gmail.com:abcdefghijklmnop@smtp.gmail.com:465",
+		" smtps://you@gmail.com:abcd efgh ijkl mnop@smtp.gmail.com\n",
+		"smtps://you@gmail.com:abcd\u00a0efgh\u00a0ijkl\u00a0mnop@smtp.gmail.com:465",
+	} {
+		s, err := Open(address, "", quiet())
+		if err != nil {
+			t.Errorf("%q gave %v", address, err)
+			continue
+		}
+		got := s.(*SMTP)
+		if got.Addr != "smtp.gmail.com:465" || !got.Implicit || got.From.String() != `"Rokad" <you@gmail.com>` {
+			t.Errorf("%q gave %+v", address, got)
+		}
+		_, secret, err := got.Auth.Start(&smtp.ServerInfo{Name: "smtp.gmail.com", TLS: true})
+		if err != nil || string(secret) != "\x00you@gmail.com\x00abcdefghijklmnop" {
+			t.Errorf("%q signs in with %q, %v", address, secret, err)
+		}
+	}
+	if s, err := Open("smtp://you@gmail.com:x@smtp.gmail.com:587", "Khata <book@example.com>", quiet()); err != nil || s.(*SMTP).From.Address != "book@example.com" {
+		t.Errorf("a chosen sender gave %+v, %v", s, err)
+	}
+	for _, address := range []string{"smtp://apikey:x@smtp.example.com:587", "brevo://KEY"} {
+		if s, err := Open(address, "", quiet()); s != nil || err == nil || !strings.Contains(err.Error(), "MAIL_FROM") {
+			t.Errorf("%q without a sender gave %v, %v", address, s, err)
+		}
 	}
 }
 
