@@ -99,7 +99,7 @@ pub fn QuickAdd() -> impl IntoView {
     let guess = Memo::new(move |_| app.words.get(()).and_then(|w| w.guess(&read.get().note)));
     let chosen = RwSignal::new(None::<String>);
     let category = move || chosen.get().or_else(|| guess.get()).unwrap_or_default();
-    let deed = Deed::new();
+    let deed = Deed::aloud();
     let input = NodeRef::<Input>::new();
     let key = StoredValue::new(new_key());
     let open = Memo::new(move |_| !text.with(|t| t.trim().is_empty()));

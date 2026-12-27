@@ -131,7 +131,7 @@ pub fn ScanPanel(#[prop(into)] back: Callback<()>) -> impl IntoView {
                 })
         }}
         <Wrong fault=deed.fault />
-        <div class="acts">
+        <div class="acts" class:after=move || deed.fault.with(Option::is_some)>
             <Show when=move || over() || deed.fault.with(Option::is_some)>
                 <button type="button" class="btn" aria-busy=move || deed.busy.get().to_string() on:click=move |_| ask()>"Show a new code"</button>
             </Show>

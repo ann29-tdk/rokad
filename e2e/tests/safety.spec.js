@@ -332,3 +332,48 @@ test('a device that was signed out from afar closes its book at the next step', 
   await laptop.getByRole('link', { name: 'Savings', exact: true }).first().click()
   await expect(laptop.locator('h1')).toHaveText('Back to your book.')
 })
+
+test.describe('without a network', () => {
+  test.use({ allowed: [[/ERR_INTERNET_DISCONNECTED/], { option: true }] })
+
+  test('a lock that could not be changed says so and stays as it was', async ({ page, context, laptop, person }) => {
+    const lost = 'The server is not answering. Check your connection and try again.'
+    const fails = async press => {
+      await expect(toast(page)).toHaveCount(0)
+      await context.setOffline(true)
+      await press()
+      await expect(toast(page)).toHaveText(lost)
+      await context.setOffline(false)
+      await page.clock.runFor(6000)
+    }
+    await signIn(laptop, person)
+    await expect(laptop.locator('.who')).toHaveText(person.name)
+    await page.clock.install()
+    await fingerprint(page)
+    await open(page, 'account')
+    await row(page, 'Passkeys').getByRole('button', { name: 'Add one' }).click()
+    const frame = await sheet(page)
+    await frame.getByLabel('Your password').fill(person.password)
+    await frame.getByRole('button', { name: 'Make a passkey' }).click()
+    await expect(toast(page)).toContainText('Passkey saved in ')
+    await page.clock.runFor(6000)
+
+    const kept = page.locator('.sub-row')
+    await kept.getByRole('button', { name: /^Remove / }).click()
+    await fails(() => kept.getByRole('button', { name: 'Yes, remove' }).click())
+    await expect(kept).toHaveCount(1)
+    await fails(() => page.getByRole('button', { name: 'Sign out Chrome on Windows' }).click())
+    await fails(() => page.getByRole('button', { name: 'Sign out other devices' }).click())
+    await expect(row(page, 'Chrome on Windows')).toHaveCount(1)
+
+    const box = page.getByLabel('Email me when a device signs in or out')
+    await context.setOffline(true)
+    await box.click()
+    await expect(page.locator('.alert')).toHaveText(lost)
+    await expect(box).toBeChecked()
+    await context.setOffline(false)
+    await box.uncheck()
+    await expect(toast(page)).toHaveText('No more emails about sign-ins.')
+    await expect(page.locator('.alert')).toHaveCount(0)
+  })
+})

@@ -103,11 +103,7 @@ fn Files() -> impl IntoView {
             });
         });
     };
-    let told = move || {
-        deed.fault.with(|f: &Option<Fault>| {
-            f.as_ref().map(|f| if f.fields.is_empty() { f.message.clone() } else { f.fields.values().next().cloned().unwrap_or_default() })
-        })
-    };
+    let told = move || deed.fault.with(|f| f.as_ref().map(Fault::told));
     view! {
         <section>
             <h2>"Your data"</h2>
@@ -125,7 +121,7 @@ fn Files() -> impl IntoView {
 #[component]
 fn Leave(sample: Memo<bool>) -> impl IntoView {
     let app = expect_app();
-    let out = Deed::new();
+    let out = Deed::aloud();
     let sure = RwSignal::new(false);
     view! {
         <section>

@@ -270,6 +270,30 @@ test('a bank statement is read, checked and added once', async ({ page }) => {
   await expect(again.locator('.alert')).toBeVisible()
 })
 
+test('the list stays as it is until a search of every month has its answer', async ({ page }) => {
+  await salary(page)
+  const day = await today(page)
+  for (const [note, date] of [['Misal pav', day], ['Old misal', shift(day, -70)]]) {
+    await page.request.post('/api/entries', { data: { kind: 'spend', amount: 5000, date, paid_by: 'upi', note } })
+  }
+  await open(page, 'passbook')
+  let release
+  const held = new Promise(done => (release = done))
+  await page.route('**/api/entries?limit=200*', async r => {
+    await held
+    await r.continue()
+  })
+  const asked = page.waitForRequest(/entries\?limit=200/)
+  await page.getByRole('button', { name: 'Every month' }).click()
+  await asked
+  await expect(page.getByRole('button', { name: 'Only this month' })).toBeVisible()
+  await expect(headline(page)).toHaveText('₹50 went out in 1 entry.')
+  await expect(row(page, 'Misal pav')).toBeVisible()
+  release()
+  await expect(headline(page)).toHaveText('₹100 went out in 2 entries.')
+  await expect(row(page, 'Old misal')).toBeVisible()
+})
+
 test('the passbook finds, filters and downloads', async ({ page }) => {
   await salary(page)
   const day = await today(page)
@@ -370,5 +394,55 @@ test.describe('without a network', () => {
     await nudge(page)
     await open(page, 'passbook')
     await expect(row(page, 'Vada pav')).toHaveCount(1)
+  })
+
+  test('every button says when the server is not answering', async ({ page, context, sample }) => {
+    const lost = 'The server is not answering. Check your connection and try again.'
+    const fails = async press => {
+      await expect(toast(page)).toHaveCount(0)
+      await context.setOffline(true)
+      await press()
+      await expect(toast(page)).toHaveText(lost)
+      await context.setOffline(false)
+      await page.clock.runFor(6000)
+    }
+    const day = await today(page)
+    const made = await page.request.post('/api/bills', { data: { name: 'Mess fees', amount: 280_000, day: 28, paid_by: 'upi', auto: false, from: day.slice(0, 7) } })
+    expect(made.status()).toBe(201)
+    await page.clock.install()
+    await open(page, 'month')
+    const line = page.getByLabel('Add an entry in one line')
+    if (await line.isVisible()) {
+      await line.fill('240 dinner')
+      await fails(() => page.locator('.quick .btn').click())
+      await expect(line).toHaveValue('240 dinner')
+      await line.fill('')
+    }
+    const pay = page.locator('li', { hasText: 'Mess fees' }).getByRole('button', { name: 'Mark paid' })
+    await fails(() => pay.click())
+    await expect(pay).toBeVisible()
+
+    await open(page, 'passbook')
+    const before = await headline(page).textContent()
+    await fails(() => page.getByRole('button', { name: 'Every month' }).click())
+    await expect(page.getByRole('button', { name: 'Every month' })).toBeVisible()
+    await expect(headline(page)).toHaveText(before)
+
+    await page.locator('.book .what button').first().click()
+    const form = await sheet(page)
+    await context.setOffline(true)
+    await form.getByRole('button', { name: 'Delete' }).click()
+    await expect(form.locator('.alert')).toHaveText(lost)
+    await context.setOffline(false)
+    await page.keyboard.press('Escape')
+    await closed(page)
+
+    await open(page, 'account')
+    const out = page.getByRole('button', { name: 'Sign out', exact: true })
+    await fails(() => out.click())
+    await expect(out).toBeVisible()
+    await out.click()
+    await expect(page.locator('h1')).toHaveText('Back to your book.')
+    await fails(() => page.getByRole('button', { name: 'Look inside with sample figures' }).click())
   })
 })

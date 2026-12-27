@@ -228,7 +228,7 @@ fn MonthBills(month: Memo<Option<Arc<MonthSummary>>>) -> impl IntoView {
 #[component]
 fn BillRow(line: BillLine, month: rokad_core::date::Month, fresh: RwSignal<Option<String>>) -> impl IntoView {
     let app = expect_app();
-    let deed = Deed::new();
+    let deed = Deed::aloud();
     let sheet = line.clone();
     let (id, name, amount) = (line.id.clone(), line.name.clone(), line.amount);
     let just = fresh.get_untracked().as_ref() == Some(&line.id);

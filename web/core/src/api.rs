@@ -502,6 +502,14 @@ impl Fault {
     pub fn field(&self, name: &str) -> Option<String> {
         self.fields.get(name).cloned()
     }
+
+    pub fn is_signed_out(&self) -> bool {
+        self.status == 401 && self.code == "signed_out"
+    }
+
+    pub fn told(&self) -> String {
+        self.fields.values().next().unwrap_or(&self.message).clone()
+    }
 }
 
 #[cfg(test)]
@@ -525,6 +533,17 @@ mod tests {
         assert_eq!(slips.slips[1].in_hand(), Paise::rupees(38000));
         let fault: FaultBody = serde_json::from_str(r#"{"error":{"code":"invalid","message":"x","fields":{"amount":"y"}}}"#).unwrap();
         assert_eq!(fault.error.field("amount"), Some("y".into()));
+    }
+
+    #[test]
+    fn a_fault_says_the_most_useful_thing_it_knows() {
+        assert_eq!(Fault::offline().told(), "The server is not answering. Check your connection and try again.");
+        let fields = [("note".to_string(), "Keep it under 120 letters.".to_string())].into();
+        let fault = Fault { code: "invalid".into(), message: "Check the marked fields.".into(), fields, ..Fault::default() };
+        assert_eq!(fault.told(), "Keep it under 120 letters.");
+        assert!(!fault.is_signed_out());
+        assert!(Fault { code: "signed_out".into(), status: 401, ..Fault::default() }.is_signed_out());
+        assert!(!Fault { code: "wrong_password".into(), status: 401, ..Fault::default() }.is_signed_out());
     }
 
     #[test]

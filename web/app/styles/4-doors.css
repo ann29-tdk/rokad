@@ -3,6 +3,7 @@
 @keyframes snap{from{transform:translateY(-15px)}55%{transform:translateY(2.5px)}}
 .after{margin-top:22px}
 .ways{display:flex;flex-wrap:wrap;gap:4px 34px;margin-top:24px;padding-top:14px;border-top:1px solid var(--crease)}
+.ways+div .alert{margin:12px 0 8px}
 .way{display:flex;align-items:center;gap:12px;min-height:58px;background:none;border:0;padding:0;font-weight:500;text-align:left}
 .way .art{width:42px;transition:transform .22s var(--ease)}
 .way span:last-child{text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1.5px}
@@ -51,6 +52,7 @@
 .locks .sub-row{grid-template-columns:minmax(0,1fr) auto;margin-left:57px;min-height:60px}
 .notices{margin-top:4px;border-top:1px solid var(--crease);padding:9px 0;min-height:58px}
 .notices .art{width:32px}
+.notices+div .alert{margin:4px 0 12px}
 .spares{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 20px;font-size:20px;font-weight:600;letter-spacing:.02em;text-align:center}
 
 @media(max-width:759px){

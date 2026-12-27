@@ -5,6 +5,7 @@ use crate::passkey;
 use crate::state::{Deed, Sheet, expect_app};
 use crate::ui::art::{APP_CODE, C4, KEYS, LAPTOP, LOCK, PHONE, TABLET, THUMB};
 use crate::ui::{Art, Field, SheetFrame, SpareCodes, Wrong};
+use leptos::html::Input;
 use leptos::prelude::*;
 use rokad_core::api::{AppSetup, Device, Passkey, Spares, User};
 use rokad_core::date::Date;
@@ -77,7 +78,7 @@ pub fn Locks() -> impl IntoView {
 fn KeyRow(known: Passkey) -> impl IntoView {
     let app = expect_app();
     let sure = RwSignal::new(false);
-    let deed = Deed::new();
+    let deed = Deed::aloud();
     let id = StoredValue::new(known.id);
     let added = day(known.created_at);
     let used = known.used_at.map(day);
@@ -117,6 +118,14 @@ fn Notices() -> impl IntoView {
     let app = expect_app();
     let deed = Deed::new();
     let on = Memo::new(move |_| app.user.with(|u| u.as_ref().is_some_and(|u| u.notices)));
+    let tick = NodeRef::<Input>::new();
+    Effect::new(move |_| {
+        if deed.fault.with(Option::is_some)
+            && let Some(t) = tick.get_untracked()
+        {
+            t.set_checked(on.get_untracked());
+        }
+    });
     let flip = move |ev| {
         let want = event_target_checked(&ev);
         deed.run("PATCH", "/api/me".into(), Body::Json(json!({"notices": want})), move |u: User| {
@@ -126,7 +135,7 @@ fn Notices() -> impl IntoView {
     };
     view! {
         <label class="check notices">
-            <input type="checkbox" prop:checked=move || on.get() on:change=flip />
+            <input node_ref=tick type="checkbox" prop:checked=move || on.get() on:change=flip />
             <span class="art" data-slot="4" aria-hidden="true" inner_html=C4></span>
             <span>"Email me when a device signs in or out"</span>
         </label>
@@ -146,7 +155,7 @@ fn picture(device: &str) -> &'static str {
 pub fn Devices() -> impl IntoView {
     let app = expect_app();
     let devices = Memo::new(move |_| app.devices.get(()));
-    let others = Deed::new();
+    let others = Deed::aloud();
     let many = move || devices.with(|d| d.as_ref().is_some_and(|d| d.devices.len() > 1));
     let end_others = move |_| {
         others.run("POST", "/api/sign-out-others".into(), Body::None, move |()| {
@@ -171,7 +180,7 @@ pub fn Devices() -> impl IntoView {
 #[component]
 fn DeviceRow(device: Device) -> impl IntoView {
     let app = expect_app();
-    let deed = Deed::new();
+    let deed = Deed::aloud();
     let Device { id, device: name, place, seen, here, .. } = device;
     let seen = day(seen);
     let note = move || {

@@ -359,9 +359,17 @@ impl App {
                     self.changed();
                     self.say("Undone.");
                 }
-                Err(f) => self.say(f.message),
+                Err(f) => self.trouble(&f),
             }
         });
+    }
+
+    pub fn trouble(self, fault: &Fault) {
+        if fault.is_signed_out() {
+            self.signed_out();
+        } else {
+            self.say(fault.told());
+        }
     }
 
     fn tell(self, text: String, undo: Option<Undo>) {
@@ -392,11 +400,16 @@ impl App {
 pub struct Deed {
     pub busy: RwSignal<bool>,
     pub fault: RwSignal<Option<Fault>>,
+    aloud: bool,
 }
 
 impl Deed {
     pub fn new() -> Deed {
-        Deed { busy: RwSignal::new(false), fault: RwSignal::new(None) }
+        Deed { busy: RwSignal::new(false), fault: RwSignal::new(None), aloud: false }
+    }
+
+    pub fn aloud() -> Deed {
+        Deed { aloud: true, ..Deed::new() }
     }
 
     pub fn run<T: DeserializeOwned + 'static>(self, method: &'static str, path: String, body: Body, done: impl FnOnce(T) + 'static) {
@@ -423,11 +436,9 @@ impl Deed {
             match reply {
                 Ok(v) => done(v),
                 Err(f) => {
-                    if f.status == 401 && f.code == "signed_out" {
-                        expect_app().signed_out();
-                    }
-                    if self.fault.try_set(Some(f.clone())).is_some() {
-                        expect_app().say(f.message);
+                    let closed = self.fault.try_set(Some(f.clone())).is_some();
+                    if closed || self.aloud || f.is_signed_out() {
+                        expect_app().trouble(&f);
                     }
                 }
             }

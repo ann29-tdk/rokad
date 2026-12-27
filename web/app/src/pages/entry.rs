@@ -52,6 +52,7 @@ pub fn EntrySheet(kind: Kind, goal: Option<String>, #[prop(optional)] entry: Opt
     let edit_id = id.clone();
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        removal.fault.set(None);
         let k = kind.get_untracked();
         let mut body = json!({
             "amount": Paise::parse(&amount.get_untracked()).unwrap_or_default(), "note": note.get_untracked(), "paid_by": paid.get_untracked(),
@@ -82,6 +83,7 @@ pub fn EntrySheet(kind: Kind, goal: Option<String>, #[prop(optional)] entry: Opt
     };
     let remove = move |_| {
         let Some(id) = id.clone() else { return };
+        deed.fault.set(None);
         removal.run("DELETE", format!("/api/entries/{id}"), Body::None, move |()| {
             app.sheet.set(None);
             app.changed();
@@ -162,6 +164,7 @@ pub fn EntrySheet(kind: Kind, goal: Option<String>, #[prop(optional)] entry: Opt
                     </div>
                 </fieldset>
                 <Wrong fault=deed.fault />
+                <Wrong fault=removal.fault />
                 <div class="foot">
                     <button class="btn" aria-busy=move || deed.busy.get().to_string()>{if editing { "Save changes" } else { "Add entry" }}</button>
                     {editing.then(|| view! { <button type="button" class="link risk" aria-busy=move || removal.busy.get().to_string() on:click=remove.clone()>"Delete"</button> })}

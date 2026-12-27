@@ -41,6 +41,7 @@ pub fn Passbook() -> impl IntoView {
     let page = Memo::new(move |old: Option<&Option<Arc<Page>>>| app.entries.get(app.viewing()).or_else(|| old.cloned().flatten()));
     let everywhere = RwSignal::new(false);
     let far = RwSignal::new(None::<Page>);
+    let wide = Memo::new(move |_| everywhere.get() && far.with(Option::is_some));
     let ask = StoredValue::new(0u32);
     Effect::new(move |_| {
         let (on, f, _) = (everywhere.get(), filter.get(), page.get());
@@ -60,10 +61,16 @@ pub fn Passbook() -> impl IntoView {
             move || {
                 if ask.try_get_value() == Some(turn) {
                     spawn_local(async move {
-                        if let Ok(p) = net::get::<Page>(&path).await
-                            && ask.try_get_value() == Some(turn)
-                        {
-                            far.set(Some(p));
+                        let reply = net::get::<Page>(&path).await;
+                        if ask.try_get_value() != Some(turn) {
+                            return;
+                        }
+                        match reply {
+                            Ok(p) => far.set(Some(p)),
+                            Err(f) => {
+                                everywhere.set(false);
+                                app.trouble(&f);
+                            }
                         }
                     });
                 }
@@ -71,9 +78,8 @@ pub fn Passbook() -> impl IntoView {
             Duration::from_millis(180),
         );
     });
-    let entries = Memo::new(move |_| match (everywhere.get(), far.get()) {
-        (true, Some(p)) => p.entries,
-        (true, None) => vec![],
+    let entries = Memo::new(move |_| match far.get() {
+        Some(p) if everywhere.get() => p.entries,
         _ => page.with(|p| p.as_ref().map(|p| filter.with(|f| p.entries.iter().filter(|e| keeps(f, e)).cloned().collect())).unwrap_or_default()),
     });
     let rows = Memo::new(move |_| {
@@ -93,7 +99,7 @@ pub fn Passbook() -> impl IntoView {
         let (out, came, saved) = entries.with(|e| sums(e));
         let many = if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
         if n == 0 {
-            let empty = page.with(|p| p.as_ref().is_some_and(|p| p.count == 0)) && !everywhere.get();
+            let empty = page.with(|p| p.as_ref().is_some_and(|p| p.count == 0)) && !wide.get();
             return vec![Bit::Text(if empty { format!("{} is still a blank page.", app.viewing().name()) } else { "Nothing matches that.".into() })];
         }
         if out.0 == 0 && came.0 > 0 {
@@ -105,11 +111,11 @@ pub fn Passbook() -> impl IntoView {
         vec![Bit::Money(out), Bit::Text(format!(" went out in {many}."))]
     });
     let ready = Memo::new(move |_| page.with(Option::is_some));
-    let blank = Memo::new(move |_| page.with(|p| p.as_ref().is_some_and(|p| p.count == 0)) && !everywhere.get() && filter.with(Filter::is_off));
+    let blank = Memo::new(move |_| page.with(|p| p.as_ref().is_some_and(|p| p.count == 0)) && !wide.get() && filter.with(Filter::is_off));
     let month = Memo::new(move |_| app.months.get(app.viewing()));
-    let paid = Memo::new(move |_| filter.with(Filter::is_off) && !everywhere.get() && month.get().is_some_and(|m| m.salary.in_hand.0 > 0));
+    let paid = Memo::new(move |_| filter.with(Filter::is_off) && !wide.get() && month.get().is_some_and(|m| m.salary.in_hand.0 > 0));
     let detail = move || {
-        month.get().filter(|m| !say::is_blank(m) && filter.with(Filter::is_off) && !everywhere.get()).map(|m| {
+        month.get().filter(|m| !say::is_blank(m) && filter.with(Filter::is_off) && !wide.get()).map(|m| {
             let most = m.categories.iter().max_by_key(|c| c.spent).filter(|c| c.spent.0 > 0).map(|c| format!("Most of it on {}. ", c.name)).unwrap_or_default();
             let due = if m.due.0 > 0 { format!(", after {} set aside for bills", m.due.show()) } else { String::new() };
             if m.left.0 >= 0 { format!("{most}{} is left{due}.", m.left.show()) } else { format!("{most}The month is {} over{due}.", (-m.left).show()) }
@@ -133,7 +139,7 @@ pub fn Passbook() -> impl IntoView {
                     <Show when=move || !blank.get()><Tools everywhere=everywhere /></Show>
                 </div>
                 <Filters everywhere=everywhere />
-                <div class="fit" hidden=move || rows.with(Vec::is_empty) && !paid.get()><table class="book" class:far=move || everywhere.get()>
+                <div class="fit" hidden=move || rows.with(Vec::is_empty) && !paid.get()><table class="book" class:far=move || wide.get()>
                     <thead>
                         <tr>
                             <th scope="col">"Date"</th>
@@ -147,7 +153,7 @@ pub fn Passbook() -> impl IntoView {
                     </thead>
                     <tbody>
                         <For each=move || rows.get() key=|r| (r.entry.id.clone(), r.entry.amount.0, r.entry.note.clone(), r.entry.category_id.clone(), r.entry.date, r.first, r.entry.left_after.map(|l| l.0), r.entry.paid_by.code()) let:row>
-                            <BookRow row=row everywhere=everywhere />
+                            <BookRow row=row wide=wide />
                         </For>
                         <Show when=move || paid.get()>
                             <tr class="first opening-row">
@@ -162,7 +168,7 @@ pub fn Passbook() -> impl IntoView {
                         </Show>
                     </tbody>
                 </table></div>
-                <Show when=move || page.with(|p| p.as_ref().is_some_and(|p| p.next.is_some())) && !everywhere.get()>
+                <Show when=move || page.with(|p| p.as_ref().is_some_and(|p| p.next.is_some())) && !wide.get()>
                     <p class="minor">"Showing the newest 500 entries of this month. Choose Every month and search to find older ones."</p>
                 </Show>
                 <Show when=move || blank.get()>
@@ -228,7 +234,7 @@ fn Tools(everywhere: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-fn BookRow(row: Row, everywhere: RwSignal<bool>) -> impl IntoView {
+fn BookRow(row: Row, wide: Memo<bool>) -> impl IntoView {
     let app = expect_app();
     let e = row.entry;
     let edit = StoredValue::new(e.clone());
@@ -252,7 +258,7 @@ fn BookRow(row: Row, everywhere: RwSignal<bool>) -> impl IntoView {
             <td class="day">
                 {row.first.then(|| {
                     let d = e.date;
-                    view! { <b>{d.d}</b><small>{move || if everywhere.get() { d.full()[d.d.to_string().len() + 1..].to_string() } else { d.weekday_name()[..3].to_string() }}</small> }
+                    view! { <b>{d.d}</b><small>{move || if wide.get() { d.full()[d.d.to_string().len() + 1..].to_string() } else { d.weekday_name()[..3].to_string() }}</small> }
                 })}
             </td>
             <td class="what">
