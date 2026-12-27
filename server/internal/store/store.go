@@ -25,6 +25,11 @@ var (
 	ErrNotEmpty   = errors.New("account already has records")
 	ErrNoCategory = errors.New("no such category")
 	ErrNoGoal     = errors.New("no such goal")
+
+	ErrOn           = errors.New("the second step is already on")
+	ErrOff          = errors.New("the second step is off")
+	ErrPasskeys     = errors.New("no room for another passkey")
+	ErrKnownPasskey = errors.New("this passkey is already saved")
 )
 
 //go:embed migrations/*.sql
@@ -209,6 +214,13 @@ func touch(res sql.Result, err error) error {
 func missing(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
+	}
+	return err
+}
+
+func clash(err, instead error) error {
+	if errors.Is(err, ErrNotFound) {
+		return instead
 	}
 	return err
 }

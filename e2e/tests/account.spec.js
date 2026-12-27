@@ -1,4 +1,4 @@
-import { expect, headline, open, test, toast } from '../lab.js'
+import { closed, expect, headline, open, sheet, test, toast } from '../lab.js'
 
 let made = 0
 const fresh = () => `asha${(made += 1)}.${process.pid}@example.com`
@@ -12,9 +12,9 @@ async function fill(page, name, email, password) {
 
 async function signIn(page, email, password) {
   await page.goto('/#signin')
-  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Email', { exact: true }).fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
 
 test('a new person signs up with the code from the email', async ({ page, lab }) => {
@@ -26,15 +26,19 @@ test('a new person signs up with the code from the email', async ({ page, lab })
   const box = page.getByLabel('6-digit code')
   await expect(box).toBeFocused()
 
-  const letter = await lab.mailbox.wait(email)
-  expect(letter).toContain('Hello Asha Kale,')
-  expect(letter).toContain('From: "Rokad" <book@rokad.test>')
   const code = await lab.mailbox.code(email)
+  const [letter] = lab.mailbox.to(email)
+  expect(letter.text).toContain('Hello Asha Kale,')
+  expect(letter.raw).toContain('From: "Rokad" <book@rokad.test>')
 
   await box.pressSequentially(code === '000000' ? '111111' : '000000')
   await expect(page.locator('#code-note')).toHaveText('That code is not right. 4 tries left.')
   await box.fill('')
   await box.pressSequentially(code)
+  await expect(page.locator('h1')).toHaveText('Put a second lock on it.')
+  const opened = await lab.mailbox.letter(email, /^Your Rokad account is open$/)
+  expect(opened.text).toMatch(/Device: Chrome on (Linux|Android)\nTime: \d+ \w+ \d{4}, \d+:\d\d [ap]m IST/)
+  await page.getByRole('button', { name: 'Not now, open my book' }).click()
   await expect(headline(page)).toHaveText(/^Add your salary to lay out \w+\.$/)
   await expect(page.locator('.who')).toHaveText('Asha Kale')
 
@@ -52,7 +56,15 @@ test('without a mail server the book opens at once and no code is promised', asy
   await expect(page.getByText('It cannot be reset by email yet, so keep it safe.')).toBeVisible()
   await expect(page.getByText('We send a 6-digit code here.')).toHaveCount(0)
   await fill(page, 'Asha Kale', fresh(), 'monsoon on tin roofs')
+  await page.getByRole('button', { name: 'Not now, open my book' }).click()
   await expect(headline(page)).toHaveText(/^Add your salary to lay out \w+\.$/)
+  await page.goto(`${unposted}/#account`)
+  await expect(page.getByRole('heading', { name: 'Signing in' })).toBeVisible()
+  await expect(page.getByText('Email me when a device signs in or out')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Delete my account' }).click()
+  await page.getByLabel('Your password').fill('monsoon on tin roofs')
+  await page.getByRole('button', { name: 'Delete everything' }).click()
+  await expect(page.locator('h1')).toHaveText('Back to your book.')
 })
 
 test('the name on the cover fills in while it is typed', async ({ page, isMobile }) => {
@@ -79,8 +91,7 @@ test('a second sign-up with the same email looks the same but sends no code', as
   await page.goto('/#join')
   await fill(page, 'Someone Else', person.email, 'another long password')
   await expect(page.locator('h1')).toHaveText('Check your email.')
-  const letter = await lab.mailbox.wait(person.email, 2)
-  expect(letter).toContain('Subject: You already have a Rokad account')
+  await lab.mailbox.letter(person.email, /^You already have a Rokad account$/)
 })
 
 test('five wrong codes lock the request and a new code can be asked for', async ({ page, lab }) => {
@@ -109,15 +120,21 @@ test('five wrong codes lock the request and a new code can be asked for', async 
   await expect(toast(page)).toHaveText('A new code is on its way.')
   await box.fill('')
   await box.fill(await lab.mailbox.code(email, 2))
+  await page.getByRole('button', { name: 'Not now, open my book' }).click()
   await expect(page.locator('.who')).toHaveText('Asha Kale')
 })
 
 test('sign out, a wrong password, then the right one', async ({ page, person }) => {
   await open(page, 'account')
   await expect(page).toHaveTitle('Account, Rokad')
+  await page.evaluate(() => {
+    window.titles = new Set()
+    new MutationObserver(() => window.titles.add(document.querySelector('h1')?.textContent)).observe(document.body, { childList: true, subtree: true })
+  })
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.locator('h1')).toHaveText('Back to your book.')
   await expect(page).toHaveTitle('Rokad')
+  expect(await page.evaluate(() => [...window.titles].filter(t => t?.startsWith('See where')))).toEqual([])
   await signIn(page, person.email, 'wrong password')
   await expect(page.locator('.alert')).toHaveText('That email and password do not match.')
   await signIn(page, person.email, person.password)
@@ -136,6 +153,7 @@ test('a forgotten password is replaced with a code', async ({ page, lab, person 
   await page.getByLabel('New password').fill('a new bullock cart')
   await page.getByRole('button', { name: 'Save password' }).click()
   await expect(page.locator('.who')).toHaveText(person.name)
+  await lab.mailbox.letter(person.email, /^Your Rokad password was changed$/)
   await page.request.post('/api/sign-out')
   expect((await page.request.post('/api/sign-in', { data: { email: person.email, password: person.password } })).status()).toBe(401)
   expect((await page.request.post('/api/sign-in', { data: { email: person.email, password: 'a new bullock cart' } })).status()).toBe(200)
@@ -172,6 +190,8 @@ test('a changed password signs other devices out', async ({ page, person, playwr
   const other = await playwright.request.newContext({ baseURL: lab.url })
   expect((await other.post('/api/sign-in', { data: { email: person.email, password: person.password } })).status()).toBe(200)
   await open(page, 'account')
+  await page.getByRole('button', { name: 'Change it' }).click()
+  await sheet(page)
   await page.getByLabel('Current password').fill('not this one')
   await page.getByLabel('New password').fill('two bullock carts')
   await page.getByRole('button', { name: 'Change password' }).click()
@@ -179,18 +199,33 @@ test('a changed password signs other devices out', async ({ page, person, playwr
   await page.getByLabel('Current password').fill(person.password)
   await page.getByRole('button', { name: 'Change password' }).click()
   await expect(toast(page)).toHaveText('Password changed. Other devices are signed out.')
+  await closed(page)
   expect((await other.get('/api/goals')).status()).toBe(401)
   await other.dispose()
+  await lab.mailbox.letter(person.email, /^Your Rokad password was changed$/)
 })
 
-test('an account can be deleted for good', async ({ page, person }) => {
+test('an account is deleted with a code from the email', async ({ page, person, lab }) => {
   await open(page, 'account')
   await page.getByRole('button', { name: 'Delete my account' }).click()
   await page.getByRole('button', { name: 'Keep my account' }).click()
   await page.getByRole('button', { name: 'Delete my account' }).click()
-  await page.getByLabel('Your password').fill(person.password)
+  await page.getByRole('button', { name: 'Email me a code' }).click()
+  const box = page.getByLabel('6-digit code')
+  await expect(box).toBeFocused()
+  const code = await lab.mailbox.code(person.email, 2)
+  await lab.mailbox.letter(person.email, /^\d{6} is your code to delete your Rokad account$/)
+  await box.fill(code === '000000' ? '111111' : '000000')
+  await page.getByRole('button', { name: 'Delete everything' }).click()
+  await expect(page.locator('#code-note')).toHaveText('That code is not right. 4 tries left.')
+  await expect(page.getByText(/New code in \d+ s/)).toBeVisible()
+  await box.fill(code)
+  await expect(page.locator('.who')).toHaveText(person.name)
   await page.getByRole('button', { name: 'Delete everything' }).click()
   await expect(page.locator('h1')).toHaveText('Back to your book.')
+  await expect(toast(page)).toHaveText('Your account and everything in it is deleted.')
+  const last = await lab.mailbox.letter(person.email, /^Your Rokad account is deleted$/)
+  expect(last.text).toMatch(/Device: Chrome on \w+\nTime: /)
   await signIn(page, person.email, person.password)
   await expect(page.locator('.alert')).toHaveText('That email and password do not match.')
 })
@@ -212,5 +247,9 @@ test('the sample book opens without an account', async ({ page }) => {
   await expect(headline(page)).toContainText('₹')
   await open(page, 'account')
   await expect(headline(page)).toHaveText('A sample book.')
-  await expect(page.getByText('Current password')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Signing in' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Delete my account' }).click()
+  await page.getByRole('button', { name: 'Delete everything' }).click()
+  await expect(page.locator('h1')).toHaveText('Back to your book.')
 })

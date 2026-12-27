@@ -20,13 +20,15 @@ import (
 
 	"rokad/internal/auth"
 	"rokad/internal/mail"
+	"rokad/internal/otp"
 	"rokad/internal/sample"
 	"rokad/internal/store"
 )
 
 const (
-	join  = "join"
-	reset = "reset"
+	join    = "join"
+	reset   = "reset"
+	closing = "close"
 
 	codeLife     = 10 * time.Minute
 	codeTries    = 5
@@ -60,7 +62,7 @@ func (s *Server) identify(c *call, open bool) error {
 		return errSignedOut
 	}
 	digest := auth.Digest(cookie.Value)
-	user, renewed, err := s.store.SessionUser(c.r.Context(), digest, sessionLife, sessionStep)
+	user, renewed, err := s.store.SessionUser(c.r.Context(), digest, c.device, c.place, sessionLife, sessionStep)
 	if errors.Is(err, store.ErrNotFound) {
 		if open {
 			return nil
@@ -78,19 +80,14 @@ func (s *Server) identify(c *call, open bool) error {
 	return nil
 }
 
-func (s *Server) begin(c *call, user store.User) error {
+func (s *Server) begin(c *call, user store.User, letters ...mail.Message) error {
 	token := auth.NewToken()
 	life := sessionLife
 	if user.Sample {
 		life = sampleLife
 	}
-	if err := s.store.StartSession(c.r.Context(), auth.Digest(token), user.ID, life); err != nil {
+	if err := s.store.StartSession(c.r.Context(), auth.Digest(token), user.ID, c.device, c.place, life, c.digest, letters...); err != nil {
 		return err
-	}
-	if c.digest != "" {
-		if err := s.store.EndSession(c.r.Context(), c.digest); err != nil {
-			return err
-		}
 	}
 	s.setCookie(c, token, life)
 	return nil
@@ -211,45 +208,45 @@ func (in *signInIn) check(p *problems) {
 	}
 }
 
-func signIn(s *Server, c *call, in signInIn) (store.User, error) {
-	if err := s.tries.take(c.r.Context(), "ip:"+c.ip); err != nil {
-		return store.User{}, err
+type enterOut struct {
+	User   *store.User `json:"user"`
+	Second *string     `json:"second"`
+}
+
+func signIn(s *Server, c *call, in signInIn) (out enterOut, err error) {
+	ctx := c.r.Context()
+	if err := s.tries.take(ctx, "ip:"+c.ip); err != nil {
+		return out, err
 	}
-	if err := s.misses.check(c.r.Context(), in.Email); err != nil {
-		return store.User{}, err
+	if err := s.misses.check(ctx, in.Email); err != nil {
+		return out, err
 	}
-	user, err := s.store.UserByEmail(c.r.Context(), in.Email)
+	user, err := s.store.UserByEmail(ctx, in.Email)
 	known := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return store.User{}, err
+		return out, err
 	}
 	stored := s.decoy
 	if known {
 		stored = user.Password
 	}
-	ok, err := s.matches(c.r.Context(), stored, in.Password)
+	ok, err := s.matches(ctx, stored, in.Password)
 	if err != nil {
-		return store.User{}, err
+		return out, err
 	}
 	if !ok || !known {
-		if err := s.misses.take(c.r.Context(), in.Email); err != nil {
-			return store.User{}, err
+		if err := s.misses.take(ctx, in.Email); err != nil {
+			return out, err
 		}
-		return store.User{}, errWrongLogin
+		return out, errWrongLogin
 	}
-	if err := s.misses.clear(c.r.Context(), in.Email); err != nil {
-		return store.User{}, err
+	if err := s.misses.clear(ctx, in.Email); err != nil {
+		return out, err
 	}
-	return user, s.begin(c, user)
-}
-
-func signOut(s *Server, c *call, _ none) (none, error) {
-	s.setCookie(c, "", 0)
-	return none{}, s.store.EndSession(c.r.Context(), c.digest)
-}
-
-func signOutOthers(s *Server, c *call, _ none) (none, error) {
-	return none{}, s.store.EndOtherSessions(c.r.Context(), c.user.ID, c.digest)
+	if user.Secret != "" {
+		return s.askSecond(c, user, "")
+	}
+	return enterOut{User: &user}, s.begin(c, user, s.opened(c, user, "Password")...)
 }
 
 type joinIn struct {
@@ -302,10 +299,14 @@ func (s *Server) mayMail(c *call, email string) error {
 
 func (s *Server) issue(c *call, t store.Ticket) (token, code string, out ticketOut, err error) {
 	token, code = auth.NewToken(), newCode()
-	now := s.now()
-	t.Digest, t.Code, t.ExpiresAt = auth.Digest(token), seal(token, code), now.Add(codeLife).UnixMilli()
-	out = ticketOut{Ticket: &token, Email: t.Email, ExpiresAt: t.ExpiresAt, ResendAt: now.Add(codeCooldown).UnixMilli()}
-	return token, code, out, s.store.AddTicket(c.r.Context(), t)
+	t.Code, t.Sends = seal(token, code), 1
+	expires, err := s.keep(c, token, t, codeLife)
+	return token, code, ticketOut{Ticket: &token, Email: t.Email, ExpiresAt: expires, ResendAt: s.now().Add(codeCooldown).UnixMilli()}, err
+}
+
+func (s *Server) keep(c *call, token string, t store.Ticket, life time.Duration) (expires int64, err error) {
+	t.Digest, t.ExpiresAt = auth.Digest(token), s.now().Add(life).UnixMilli()
+	return t.ExpiresAt, s.store.AddTicket(c.r.Context(), t)
 }
 
 func (s *Server) send(ctx context.Context, m mail.Message) error {
@@ -400,54 +401,67 @@ type codeIn struct {
 
 func (in *codeIn) check(p *problems) {
 	in.Code = tidyCode(in.Code, p)
-	if in.Ticket == "" || len(in.Ticket) > 128 {
+	checkTicket(in.Ticket, p)
+}
+
+func checkTicket(ticket string, p *problems) {
+	if ticket == "" || len(ticket) > 128 {
 		p.add("ticket", "Start again.")
 	}
 }
 
 func tidyCode(code string, p *problems) string {
-	code = strings.Map(func(r rune) rune {
-		if r == ' ' || r == '-' {
-			return -1
-		}
-		return r
-	}, code)
-	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+	code = otp.Tidy(code)
+	if !otp.IsCode(code) {
 		p.add("code", "Enter the 6 digits from the email.")
 	}
 	return code
 }
 
-func (s *Server) redeem(ctx context.Context, ticket, purpose, code string) (store.Ticket, error) {
+func (s *Server) try(ctx context.Context, ticket, purpose string, most int) (store.Ticket, error) {
 	digest := auth.Digest(ticket)
-	t, err := s.store.TryTicket(ctx, digest, purpose, codeTries)
+	t, err := s.store.TryTicket(ctx, digest, purpose, most)
 	if errors.Is(err, store.ErrNotFound) {
 		if _, err := s.store.Ticket(ctx, digest, purpose); errors.Is(err, store.ErrNotFound) {
 			return t, errCodeStart
 		}
 		return t, errCodeGone
 	}
+	return t, err
+}
+
+func wrongCode(left int) *apiError {
+	message := fmt.Sprintf("That code is not right. %d tries left.", left)
+	switch {
+	case left <= 0:
+		return errCodeGone
+	case left == 1:
+		message = "That code is not right. 1 try left."
+	}
+	return badCode(message)
+}
+
+func badCode(message string) *apiError {
+	return &apiError{Status: http.StatusUnprocessableEntity, Code: "wrong_code", Message: message, Fields: map[string]string{"code": message}}
+}
+
+func (s *Server) redeem(ctx context.Context, ticket, purpose, code string) (store.Ticket, error) {
+	t, err := s.try(ctx, ticket, purpose, codeTries)
 	if err != nil {
 		return t, err
 	}
 	if !hmac.Equal([]byte(t.Code), []byte(seal(ticket, code))) || !t.Live {
-		left := codeTries - t.Attempts
-		if left <= 0 {
-			return t, errCodeGone
-		}
-		tries := fmt.Sprintf("That code is not right. %d tries left.", left)
-		if left == 1 {
-			tries = "That code is not right. 1 try left."
-		}
-		return t, &apiError{Status: http.StatusUnprocessableEntity, Code: "wrong_code", Message: tries, Fields: map[string]string{"code": tries}}
+		return t, wrongCode(codeTries - t.Attempts)
 	}
-	if err := s.store.DropTicket(ctx, digest); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return t, errCodeStart
-		}
-		return t, err
+	return t, s.spend(ctx, ticket)
+}
+
+func (s *Server) spend(ctx context.Context, ticket string) error {
+	err := s.store.DropTicket(ctx, auth.Digest(ticket))
+	if errors.Is(err, store.ErrNotFound) {
+		return errCodeStart
 	}
-	return t, nil
+	return err
 }
 
 func joinConfirm(s *Server, c *call, in codeIn) (store.User, error) {
@@ -466,18 +480,14 @@ func joinConfirm(s *Server, c *call, in codeIn) (store.User, error) {
 	if err != nil {
 		return store.User{}, err
 	}
-	return user, s.begin(c, user)
+	return user, s.begin(c, user, s.letter(c, user, mail.Welcome(user.Email, user.Name, s.event(c)))...)
 }
 
 type ticketIn struct {
 	Ticket string `json:"ticket"`
 }
 
-func (in *ticketIn) check(p *problems) {
-	if in.Ticket == "" || len(in.Ticket) > 128 {
-		p.add("ticket", "Start again.")
-	}
-}
+func (in *ticketIn) check(p *problems) { checkTicket(in.Ticket, p) }
 
 func resend(purpose string) func(s *Server, c *call, in ticketIn) (ticketOut, error) {
 	return func(s *Server, c *call, in ticketIn) (ticketOut, error) {
@@ -512,6 +522,8 @@ func resend(purpose string) func(s *Server, c *call, in ticketIn) (ticketOut, er
 			err = s.send(ctx, mail.JoinCode(t.Email, t.Name, code, codeMinutes))
 		case purpose == join:
 			err = s.send(ctx, mail.AlreadyJoined(t.Email, t.Name))
+		case purpose == closing:
+			err = s.send(ctx, mail.CloseCode(t.Email, t.Name, code, codeMinutes))
 		}
 		return ticketOut{Ticket: &in.Ticket, Email: t.Email, ExpiresAt: t.ExpiresAt, ResendAt: now.Add(codeCooldown).UnixMilli()}, err
 	}
@@ -552,42 +564,52 @@ type resetIn struct {
 
 func (in *resetIn) check(p *problems) {
 	in.Code = tidyCode(in.Code, p)
-	if in.Ticket == "" || len(in.Ticket) > 128 {
-		p.add("ticket", "Start again.")
-	}
+	checkTicket(in.Ticket, p)
 	checkPassword(in.Password, "", p)
 }
 
-func resetPassword(s *Server, c *call, in resetIn) (store.User, error) {
+func resetPassword(s *Server, c *call, in resetIn) (out enterOut, err error) {
 	ctx := c.r.Context()
-	if err := s.tries.take(c.r.Context(), "ip:"+c.ip); err != nil {
-		return store.User{}, err
+	if err := s.tries.take(ctx, "ip:"+c.ip); err != nil {
+		return out, err
 	}
 	hash, err := s.newHash(ctx, in.Password)
 	if err != nil {
-		return store.User{}, err
+		return out, err
 	}
 	t, err := s.redeem(ctx, in.Ticket, reset, in.Code)
 	if err != nil {
-		return store.User{}, err
+		return out, err
 	}
 	user, err := s.store.UserByEmail(ctx, t.Email)
-	if err != nil {
-		return store.User{}, err
+	if errors.Is(err, store.ErrNotFound) {
+		return out, errCodeStart
 	}
-	if err := s.store.SetPassword(ctx, user.ID, hash, ""); err != nil {
-		return store.User{}, err
+	if err != nil {
+		return out, err
+	}
+	if user.Secret != "" {
+		return s.askSecond(c, user, hash)
+	}
+	return enterOut{User: &user}, s.replacePassword(c, user, hash)
+}
+
+func (s *Server) replacePassword(c *call, user store.User, hash string) error {
+	ctx := c.r.Context()
+	if err := s.store.SetPassword(ctx, user.ID, hash, "", s.letter(c, user, mail.PasswordChanged(user.Email, user.Name, s.event(c)))...); err != nil {
+		return err
 	}
 	if err := s.misses.clear(ctx, user.Email); err != nil {
-		return store.User{}, err
+		return err
 	}
-	return user, s.begin(c, user)
+	return s.begin(c, user)
 }
 
 type profileIn struct {
-	Name   *string `json:"name"`
-	Payday *int    `json:"payday"`
-	Theme  *string `json:"theme"`
+	Name    *string `json:"name"`
+	Payday  *int    `json:"payday"`
+	Theme   *string `json:"theme"`
+	Notices *bool   `json:"notices"`
 }
 
 func (in *profileIn) check(p *problems) {
@@ -606,6 +628,7 @@ func editProfile(s *Server, c *call, in profileIn) (store.User, error) {
 	into(in.Name, &c.user.Name)
 	into(in.Payday, &c.user.Payday)
 	into(in.Theme, &c.user.Theme)
+	into(in.Notices, &c.user.Notices)
 	defer s.forget(c)
 	return c.user, s.store.SaveProfile(c.r.Context(), c.user)
 }
@@ -650,20 +673,60 @@ func changePassword(s *Server, c *call, in passwordIn) (none, error) {
 	if err != nil {
 		return none{}, err
 	}
-	return none{}, s.store.SetPassword(c.r.Context(), c.user.ID, hash, c.digest)
+	return none{}, s.store.SetPassword(c.r.Context(), c.user.ID, hash, c.digest, s.letter(c, c.user, mail.PasswordChanged(c.user.Email, c.user.Name, s.event(c)))...)
+}
+
+func askToClose(s *Server, c *call, _ none) (ticketOut, error) {
+	if c.user.Sample {
+		return ticketOut{}, errSampleOnly
+	}
+	if s.cfg.Mail == nil {
+		return ticketOut{}, errMail
+	}
+	if err := s.mayMail(c, c.user.Email); err != nil {
+		return ticketOut{}, err
+	}
+	token, code, out, err := s.issue(c, store.Ticket{Purpose: closing, User: c.user.ID, Email: c.user.Email, Name: c.user.Name, Live: true})
+	if err != nil {
+		return ticketOut{}, err
+	}
+	if err := s.send(c.r.Context(), mail.CloseCode(c.user.Email, c.user.Name, code, codeMinutes)); err != nil {
+		s.store.DropTicket(c.r.Context(), auth.Digest(token))
+		return ticketOut{}, err
+	}
+	return out, nil
 }
 
 type closeIn struct {
+	Ticket   string `json:"ticket"`
+	Code     string `json:"code"`
 	Password string `json:"password"`
 }
 
-func closeAccount(s *Server, c *call, in closeIn) (none, error) {
-	if !c.user.Sample {
-		if err := s.confirm(c, "password", in.Password); err != nil {
-			return none{}, err
-		}
+func (s *Server) mayClose(c *call, in closeIn) error {
+	switch {
+	case c.user.Sample:
+		return nil
+	case s.cfg.Mail == nil:
+		return s.confirm(c, "password", in.Password)
 	}
-	if err := s.store.DeleteUser(c.r.Context(), c.user.ID); err != nil {
+	var p problems
+	proof := codeIn{in.Ticket, in.Code}
+	if proof.check(&p); p.fields != nil {
+		return invalid(p.fields)
+	}
+	t, err := s.redeem(c.r.Context(), proof.Ticket, closing, proof.Code)
+	if err == nil && t.User != c.user.ID {
+		return errCodeStart
+	}
+	return err
+}
+
+func closeAccount(s *Server, c *call, in closeIn) (none, error) {
+	if err := s.mayClose(c, in); err != nil {
+		return none{}, err
+	}
+	if err := s.store.DeleteUser(c.r.Context(), c.user.ID, s.letter(c, c.user, mail.Closed(c.user.Email, c.user.Name, s.event(c)))...); err != nil {
 		return none{}, err
 	}
 	s.setCookie(c, "", 0)

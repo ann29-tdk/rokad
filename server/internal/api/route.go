@@ -40,6 +40,9 @@ type call struct {
 	digest string
 	today  cal.Date
 	ip     string
+	device string
+	place  string
+	posted bool
 }
 
 type none struct{}
@@ -102,6 +105,9 @@ func on[In, Out any](pattern, group, summary string, do func(s *Server, c *call,
 		out, err := do(s, c, in)
 		if err != nil {
 			return err
+		}
+		if c.posted && s.cfg.AwaitMail {
+			c.w.Header().Set(lettersHeader, "waiting")
 		}
 		return reply(c.w, code, out)
 	}

@@ -1,14 +1,13 @@
+use super::doors::{Protect, ScanPanel, Second};
 use crate::net::Body;
+use crate::passkey;
 use crate::route::{Place, Route};
 use crate::state::{Deed, expect_app};
-use crate::ui::art::{C4, HILLS, MIDDLE, NEAR};
-use crate::ui::form::fresh_id;
-use crate::ui::{Art, Coach, Field, Wrong};
-use leptos::html::Input;
+use crate::ui::art::{C4, HILLS, MIDDLE, NEAR, SCAN, THUMB};
+use crate::ui::{Art, Coach, Digits, Field, Resend, Wrong};
 use leptos::prelude::*;
-use rokad_core::api::{Ticket, User};
+use rokad_core::api::{Entered, Ticket, User};
 use serde_json::json;
-use std::time::Duration;
 
 #[component]
 pub fn Label(name: RwSignal<String>) -> impl IntoView {
@@ -52,7 +51,7 @@ pub fn Cover() -> impl IntoView {
     let mail = move || app.start.with(|s| s.as_ref().is_none_or(|s| s.mail));
     let place = Memo::new(move |_| match app.route.get().place {
         Place::Join if signups() => Place::Join,
-        Place::SignIn | Place::Join => Place::SignIn,
+        Place::SignIn | Place::Join | Place::Scan => Place::SignIn,
         Place::Forgot if mail() => Place::Forgot,
         Place::Forgot => Place::SignIn,
         _ if signups() => Place::Join,
@@ -70,7 +69,7 @@ pub fn Cover() -> impl IntoView {
                     {move || match place.get() {
                         Place::Join => view! { <Join name=name email=email coding=coding /> }.into_any(),
                         Place::Forgot => view! { <Forgot email=email coding=coding /> }.into_any(),
-                        _ => view! { <SignIn email=email signups=Signal::derive(signups) mail=Signal::derive(mail) /> }.into_any(),
+                        _ => view! { <SignIn email=email coding=coding signups=Signal::derive(signups) mail=Signal::derive(mail) /> }.into_any(),
                     }}
                     <Show when=move || samples() && !coding.get()>
                         <div class="also">
@@ -83,8 +82,8 @@ pub fn Cover() -> impl IntoView {
     }
 }
 
-fn follow(ticket: RwSignal<Option<Ticket>>, coding: RwSignal<bool>) {
-    Effect::new(move |_| coding.set(ticket.with(Option::is_some)));
+fn follow(coding: RwSignal<bool>, inside: impl Fn() -> bool + 'static) {
+    Effect::new(move |_| coding.set(inside()));
     on_cleanup(move || {
         let _ = coding.try_set(false);
     });
@@ -96,12 +95,13 @@ fn Join(name: RwSignal<String>, email: RwSignal<String>, coding: RwSignal<bool>)
     let password = RwSignal::new(String::new());
     let deed = Deed::new();
     let ticket = RwSignal::new(None::<Ticket>);
-    follow(ticket, coding);
+    let joined = RwSignal::new(None::<User>);
+    follow(coding, move || ticket.with(Option::is_some));
     let go = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let body = json!({"name": name.get_untracked(), "email": email.get_untracked(), "password": password.get_untracked()});
         deed.run("POST", "/api/join".into(), Body::Json(body), move |t: Ticket| match t.user.clone() {
-            Some(u) => app.enter(u, true),
+            Some(u) => joined.set(Some(u)),
             None => ticket.set(Some(t)),
         });
     };
@@ -111,9 +111,10 @@ fn Join(name: RwSignal<String>, email: RwSignal<String>, coding: RwSignal<bool>)
         false => "At least 8 characters. It cannot be reset by email yet, so keep it safe.",
     };
     view! {
-        {move || match ticket.get() {
-            Some(t) => view! { <Code ticket=t back=move || ticket.set(None) /> }.into_any(),
-            None => {
+        {move || match (joined.get(), ticket.get()) {
+            (Some(u), _) => view! { <Protect password=password.get_untracked() done=move |()| app.enter(u.clone(), true) /> }.into_any(),
+            (None, Some(t)) => view! { <Code ticket=t back=move || ticket.set(None) done=move |u| joined.set(Some(u)) /> }.into_any(),
+            (None, None) => {
                 view! {
                     <h1 class="say small">"See where your salary goes, note by note."</h1>
                     <form class="form" on:submit=go novalidate>
@@ -134,123 +135,77 @@ fn Join(name: RwSignal<String>, email: RwSignal<String>, coding: RwSignal<bool>)
 }
 
 #[component]
-fn SignIn(email: RwSignal<String>, signups: Signal<bool>, mail: Signal<bool>) -> impl IntoView {
+fn SignIn(email: RwSignal<String>, coding: RwSignal<bool>, signups: Signal<bool>, mail: Signal<bool>) -> impl IntoView {
     let app = expect_app();
     let password = RwSignal::new(String::new());
     let deed = Deed::new();
+    let key = Deed::new();
+    let second = RwSignal::new(None::<String>);
+    let scanning = RwSignal::new(false);
+    let asked = move || app.route.get().place == Place::Scan;
+    follow(coding, move || scanning.get() || second.with(Option::is_some) || asked());
     let go = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        key.fault.set(None);
         let body = json!({"email": email.get_untracked(), "password": password.get_untracked()});
-        deed.run("POST", "/api/sign-in".into(), Body::Json(body), move |u: User| app.enter(u, true));
-    };
-    view! {
-        <h1 class="say small">"Back to your book."</h1>
-        <form class="form" on:submit=go novalidate>
-            <Field label="Email" name="email" value=email fault=deed.fault kind="email" mode="email" auto="username" most=254 />
-            <Field label="Password" name="password" value=password fault=deed.fault kind="password" auto="current-password" most=200 />
-            <Wrong fault=deed.fault />
-            <div class="acts">
-                <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Sign in"</button>
-                <Show when=move || mail.get()><a class="link" href=Route::to(Place::Forgot).to_string()>"Forgot password"</a></Show>
-                <Show when=move || signups.get()><a class="link" href=Route::to(Place::Join).to_string()>"Create an account"</a></Show>
-            </div>
-        </form>
-    }
-}
-
-const COOLDOWN: u32 = 45;
-
-fn countdown() -> (RwSignal<u32>, impl Fn() + Copy) {
-    let left = RwSignal::new(COOLDOWN);
-    if let Ok(timer) = set_interval_with_handle(move || left.update(|n| *n = n.saturating_sub(1)), Duration::from_secs(1)) {
-        on_cleanup(move || timer.clear());
-    }
-    (left, move || left.set(COOLDOWN))
-}
-
-#[component]
-fn Digits(value: RwSignal<String>, deed: Deed, #[prop(into)] full: Callback<()>) -> impl IntoView {
-    let id = fresh_id("code");
-    let input = NodeRef::<Input>::new();
-    Effect::new(move |_| {
-        if let Some(i) = input.get() {
-            let _ = i.focus();
-        }
-    });
-    let wrong = move || {
-        deed.fault.with(|f| {
-            f.as_ref().map(|f| f.field("code").or_else(|| f.fields.is_empty().then(|| f.message.clone())).unwrap_or_default()).filter(|m| !m.is_empty())
-        })
-    };
-    view! {
-        <div class="field otp-box">
-            <label for=id.clone()>"6-digit code"</label>
-            <div class="otp">
-                <input
-                    id=id
-                    name="code"
-                    node_ref=input
-                    inputmode="numeric"
-                    autocomplete="one-time-code"
-                    maxlength="6"
-                    aria-invalid=move || wrong().is_some().to_string()
-                    aria-describedby="code-note"
-                    prop:value=move || value.get()
-                    on:input=move |ev| {
-                        let digits: String = event_target_value(&ev).chars().filter(char::is_ascii_digit).take(6).collect();
-                        let done = digits.len() == 6 && value.get_untracked() != digits;
-                        value.set(digits);
-                        if done {
-                            full.run(());
-                        }
-                    }
-                />
-                <div class="cells" aria-hidden="true">
-                    {(0..6)
-                        .map(|i| {
-                            let digit = Memo::new(move |_| value.with(|v| v.chars().nth(i)));
-                            let now = move || value.with(String::len) == i;
-                            view! { <b class:now=now>{move || digit.get().map(|d| view! { <span>{d.to_string()}</span> })}</b> }
-                        })
-                        .collect_view()}
-                </div>
-            </div>
-            <p id="code-note" class="wrong" aria-live="polite">{wrong}</p>
-        </div>
-    }
-}
-
-#[component]
-fn Resend(path: &'static str, ticket: String, deed: Deed) -> impl IntoView {
-    let app = expect_app();
-    let (left, restart) = countdown();
-    let again = move |_| {
-        deed.run("POST", path.into(), Body::Json(json!({"ticket": ticket.clone()})), move |_: Ticket| {
-            restart();
-            app.say("A new code is on its way.");
+        deed.run("POST", "/api/sign-in".into(), Body::Json(body), move |e: Entered| match e.user {
+            Some(u) => app.enter(u, true),
+            None => second.set(e.second),
         });
+    };
+    let touch = move |_| {
+        deed.fault.set(None);
+        key.follow(passkey::sign_in(), move |u| app.enter(u, true));
     };
     view! {
         {move || {
-            if left.get() > 0 {
-                view! { <span class="minor">{format!("New code in {} s", left.get())}</span> }.into_any()
-            } else {
-                view! { <button type="button" class="link" on:click=again.clone()>"Send a new code"</button> }.into_any()
+            if let Some(ticket) = second.get() {
+                return view! {
+                    <Second ticket=ticket back=move |()| {
+                        password.set(String::new());
+                        second.set(None);
+                    } />
+                }
+                    .into_any();
             }
+            if scanning.get() {
+                return view! { <ScanPanel back=move |()| scanning.set(false) /> }.into_any();
+            }
+            view! {
+                <h1 class="say small">{move || if asked() { "Sign in on this phone first." } else { "Back to your book." }}</h1>
+                <Show when=asked><p class="sub">"Then you can let the other device in. Use the browser where your book is already open to skip this."</p></Show>
+                <form class="form" on:submit=go novalidate>
+                    <Field label="Email" name="email" value=email fault=deed.fault kind="email" mode="email" auto="username" most=254 />
+                    <Field label="Password" name="password" value=password fault=deed.fault kind="password" auto="current-password" most=200 />
+                    <Wrong fault=deed.fault />
+                    <div class="acts">
+                        <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Sign in"</button>
+                        <Show when=move || mail.get()><a class="link" href=Route::to(Place::Forgot).to_string()>"Forgot password"</a></Show>
+                        <Show when=move || signups.get()><a class="link" href=Route::to(Place::Join).to_string()>"Create an account"</a></Show>
+                    </div>
+                </form>
+                <div class="ways">
+                    {passkey::possible().then(|| view! { <button type="button" class="way" aria-busy=move || key.busy.get().to_string() on:click=touch><Art svg=THUMB /><span>"Use a passkey"</span></button> })}
+                    <Show when=move || !asked()>
+                        <button type="button" class="way wide" on:click=move |_| scanning.set(true)><Art svg=SCAN /><span>"Scan with your phone"</span></button>
+                    </Show>
+                </div>
+                <Wrong fault=key.fault />
+            }
+                .into_any()
         }}
     }
 }
 
 #[component]
-fn Code(ticket: Ticket, back: impl Fn() + 'static) -> impl IntoView {
-    let app = expect_app();
+fn Code(ticket: Ticket, back: impl Fn() + 'static, #[prop(into)] done: Callback<User>) -> impl IntoView {
     let code = RwSignal::new(String::new());
     let deed = Deed::new();
     let key = ticket.ticket.clone().unwrap_or_default();
     let stored = StoredValue::new(key.clone());
     let confirm = move || {
         let body = json!({"ticket": stored.get_value(), "code": code.get_untracked()});
-        deed.run("POST", "/api/join/confirm".into(), Body::Json(body), move |u: User| app.enter(u, true));
+        deed.run("POST", "/api/join/confirm".into(), Body::Json(body), move |u: User| done.run(u));
     };
     view! {
         <div class="letter" data-slot="4"><Art svg=C4 /></div>
@@ -266,7 +221,7 @@ fn Code(ticket: Ticket, back: impl Fn() + 'static) -> impl IntoView {
         >
             <Digits value=code deed=deed full=move |()| confirm() />
             <div class="acts">
-                <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Open my book"</button>
+                <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Confirm my email"</button>
                 <Resend path="/api/join/resend" ticket=key deed=deed />
                 <button type="button" class="link" on:click=move |_| back()>"Use another email"</button>
             </div>
@@ -279,7 +234,8 @@ fn Forgot(email: RwSignal<String>, coding: RwSignal<bool>) -> impl IntoView {
     let app = expect_app();
     let deed = Deed::new();
     let ticket = RwSignal::new(None::<Ticket>);
-    follow(ticket, coding);
+    let second = RwSignal::new(None::<String>);
+    follow(coding, move || ticket.with(Option::is_some));
     let ask = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         deed.run("POST", "/api/forgot".into(), Body::Json(json!({"email": email.get_untracked()})), move |t: Ticket| ticket.set(Some(t)));
@@ -289,11 +245,20 @@ fn Forgot(email: RwSignal<String>, coding: RwSignal<bool>) -> impl IntoView {
     let save = move || {
         let key = ticket.with_untracked(|t| t.as_ref().and_then(|t| t.ticket.clone()));
         let body = json!({"ticket": key, "code": code.get_untracked(), "password": password.get_untracked()});
-        deed.run("POST", "/api/forgot/confirm".into(), Body::Json(body), move |u: User| app.enter(u, true));
+        deed.run("POST", "/api/forgot/confirm".into(), Body::Json(body), move |e: Entered| match e.user {
+            Some(u) => app.enter(u, true),
+            None => second.set(e.second),
+        });
+    };
+    let again = move |()| {
+        second.set(None);
+        ticket.set(None);
+        code.set(String::new());
     };
     view! {
-        {move || match ticket.get() {
-            None => {
+        {move || match (second.get(), ticket.get()) {
+            (Some(key), _) => view! { <Second ticket=key back=again /> }.into_any(),
+            (None, None) => {
                 view! {
                     <h1 class="say small">"Choose a new password."</h1>
                     <form class="form" on:submit=ask novalidate>
@@ -307,7 +272,7 @@ fn Forgot(email: RwSignal<String>, coding: RwSignal<bool>) -> impl IntoView {
                 }
                     .into_any()
             }
-            Some(t) => {
+            (None, Some(t)) => {
                 view! {
                     <div class="letter" data-slot="4"><Art svg=C4 /></div>
                     <h1 class="say small">"Check your email."</h1>
@@ -320,7 +285,7 @@ fn Forgot(email: RwSignal<String>, coding: RwSignal<bool>) -> impl IntoView {
                             save();
                         }
                     >
-                        <Digits value=code deed=deed full=move |()| () />
+                        <Digits value=code deed=deed />
                         <Field label="New password" name="password" value=password fault=deed.fault kind="password" auto="new-password" most=200 hint="At least 8 characters." />
                         <div class="acts">
                             <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Save password"</button>

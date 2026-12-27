@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { closed, expect, headline, open, sheet, test } from '../lab.js'
+import { appCode, closed, expect, headline, open, sheet, test, turnOnApp } from '../lab.js'
 
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice']
 
@@ -40,6 +40,78 @@ for (const scheme of ['light', 'dark']) {
         await page.keyboard.press('Escape')
         await closed(page)
       }
+    })
+
+    test(`every lock passes in ${scheme}`, async ({ page, person, lab }) => {
+      test.setTimeout(120_000)
+      await open(page, 'account')
+      for (const press of ['Change it', 'Set up', 'Add one']) {
+        await page.getByRole('button', { name: press }).click()
+        const frame = await sheet(page)
+        await audit(page, `${press} in ${scheme}`)
+        if (press === 'Set up') {
+          await frame.getByLabel('Your password').fill(person.password)
+          await frame.getByRole('button', { name: 'Show the QR code' }).click()
+          await expect(frame.locator('.qr')).toBeVisible()
+          await audit(page, `the QR code in ${scheme}`)
+        }
+        await page.keyboard.press('Escape')
+        await closed(page)
+      }
+      const { secret, codes } = await turnOnApp(page, person.password)
+      expect(codes).toHaveLength(10)
+      await page.reload()
+      await page.getByRole('button', { name: 'Make new ones' }).click()
+      const frame = await sheet(page)
+      await frame.getByLabel('Your password').fill(person.password)
+      await frame.getByRole('button', { name: 'Make ten new codes' }).click()
+      await expect(frame.locator('.spares')).toBeVisible()
+      await audit(page, `backup codes in ${scheme}`)
+      await page.keyboard.press('Escape')
+      await closed(page)
+      await page.getByRole('button', { name: 'Delete my account' }).click()
+      await page.getByRole('button', { name: 'Email me a code' }).click()
+      await expect(page.getByLabel('6-digit code')).toBeVisible()
+      await audit(page, `the account with everything on in ${scheme}`)
+
+      const { code } = await (await page.request.post('/api/scan')).json()
+      await page.goto(`/#scan-${code}`)
+      await expect(page.locator('.tokens')).toBeVisible()
+      await audit(page, `letting a device in, in ${scheme}`)
+
+      await page.request.post('/api/sign-out')
+      await page.goto('/#signin')
+      await page.reload()
+      await page.getByLabel('Email', { exact: true }).fill(person.email)
+      await page.getByLabel('Password', { exact: true }).fill(person.password)
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await expect(page.getByLabel('6-digit code')).toBeVisible()
+      await audit(page, `the second step in ${scheme}`)
+      await page.getByRole('button', { name: 'Use a backup code' }).click()
+      await audit(page, `a backup code in ${scheme}`)
+      await page.getByRole('button', { name: 'Start again' }).click()
+
+      const email = `audit.${scheme}.${process.pid}.${Date.now()}@example.com`
+      await page.goto('/#join')
+      await page.getByLabel('Your name').fill('Asha Kale')
+      await page.getByLabel('Email').fill(email)
+      await page.getByLabel('Password', { exact: true }).fill('monsoon on tin roofs')
+      await page.getByRole('button', { name: 'Create account' }).click()
+      await page.getByLabel('6-digit code').fill(await lab.mailbox.code(email))
+      await expect(page.locator('.qr')).toBeVisible()
+      await audit(page, `the first QR code in ${scheme}`)
+      await page.getByLabel('6-digit code').fill(appCode((await page.locator('.key-text').textContent()).replaceAll(' ', '')))
+      await expect(page.locator('.spares')).toBeVisible()
+      await audit(page, `the first backup codes in ${scheme}`)
+      expect(secret).toBeTruthy()
+    })
+
+    test(`the code for a phone passes in ${scheme}`, async ({ page, isMobile }) => {
+      test.skip(isMobile, 'a phone does not show a code to itself')
+      await page.goto('/#signin')
+      await page.getByRole('button', { name: 'Scan with your phone' }).click()
+      await expect(page.locator('.qr')).toBeVisible()
+      await audit(page, `the code for a phone in ${scheme}`)
     })
   })
 }

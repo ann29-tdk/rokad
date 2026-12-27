@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"rokad/internal/passkey"
+	"rokad/internal/passkey/passkeytest"
 	"rokad/internal/store"
 )
 
@@ -38,18 +40,20 @@ func TestNobodyReachesAnotherAccount(t *testing.T) {
 		deleted := owner.spend(5, "2026-12-03", "Gone", nil)
 		owner.send("DELETE", "/api/entries/"+deleted, nil).is(204)
 		before := owner.get("/api/book").Raw
+		device := owner.get("/api/devices").str("devices.0.id")
+		key := owner.addPasskey(passkeytest.New(passkey.ES256)).is(201).str("id")
 		tried := 0
 		for _, r := range Routes() {
 			if !strings.Contains(r.Path, "{id}") {
 				continue
 			}
-			for _, id := range []string{food, entry, goal, bill, skipped, deleted} {
+			for _, id := range []string{food, entry, goal, bill, skipped, deleted, device, key} {
 				a := thief.send(r.Method, filled(r.Path, map[string]string{"id": id, "month": "2026-12"}), body(samples[r.Pattern()]))
 				a.fails(404, "not_found")
 				tried++
 			}
 		}
-		if tried < 60 {
+		if tried < 100 {
 			t.Errorf("only %d attempts were made", tried)
 		}
 		thief.post("/api/entries", object2{"kind": "spend", "amount": 1, "category_id": food}).fails(422, "invalid", "category_id")
@@ -60,6 +64,9 @@ func TestNobodyReachesAnotherAccount(t *testing.T) {
 		thief.get("/api/months/2026-12").wants("count", 0, "available", 0)
 		if after := owner.get("/api/book").Raw; string(after) != string(before) {
 			t.Error("the owner's book changed")
+		}
+		if n := owner.get("/api/security").size("passkeys"); n != 1 {
+			t.Errorf("the owner has %d passkeys left", n)
 		}
 	})
 }
@@ -81,7 +88,7 @@ func TestEveryPrivateRouteNeedsASession(t *testing.T) {
 				n++
 			}
 		}
-		if n < 30 {
+		if n < 45 {
 			t.Errorf("only %d private routes", n)
 		}
 	})
@@ -155,7 +162,7 @@ func TestEveryBodyIsChecked(t *testing.T) {
 			c.send(r.Method, path, object2{"surprise": 1}).fails(422, "invalid", "surprise")
 			n++
 		}
-		if n < 18 {
+		if n < 32 {
 			t.Errorf("only %d routes take a body", n)
 		}
 	})

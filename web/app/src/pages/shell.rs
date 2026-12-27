@@ -13,7 +13,7 @@ use serde_json::json;
 pub fn Shell() -> impl IntoView {
     let app = expect_app();
     let place = Memo::new(move |_| match app.route.get().place {
-        Place::Join | Place::SignIn | Place::Forgot => Place::Month,
+        Place::Join | Place::SignIn | Place::Forgot | Place::Scan => Place::Month,
         p => p,
     });
     let link = move |to: Place| match to {

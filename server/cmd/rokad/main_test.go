@@ -40,7 +40,7 @@ func TestSettings(t *testing.T) {
 		t.Setenv("VERCEL", "1")
 		t.Setenv("VERCEL_GIT_COMMIT_SHA", "0123456789abcdef")
 		cfg, err := settings(log)
-		if err != nil || cfg.VerifyEmail || !cfg.AwaitMail || cfg.Hops != 1 || cfg.Version != "0123456" {
+		if err != nil || cfg.VerifyEmail || !cfg.AwaitMail || !cfg.Places || cfg.Hops != 1 || cfg.Version != "0123456" {
 			t.Errorf("without a mail key got %+v, %v", cfg, err)
 		}
 		for address, on := range map[string]bool{"log:": true, "smtps://you@gmail.com:x@smtp.gmail.com": true, "smtps://you@gmail.com@smtp.gmail.com": false, "smtps://": false, "my password": false, "smtp://apikey:x@smtp.example.com": false} {
@@ -64,7 +64,7 @@ func TestSettings(t *testing.T) {
 	t.Setenv("SIGNUPS", "closed")
 	t.Setenv("ORIGINS", "https://a.example,https://b.example")
 	cfg, err := settings(log)
-	if err != nil || cfg.Signups || !cfg.Secure || !cfg.Samples || cfg.Zone.String() != "Asia/Kolkata" || len(cfg.Origins) != 2 {
+	if err != nil || cfg.Signups || cfg.Places || !cfg.Secure || !cfg.Samples || cfg.Zone.String() != "Asia/Kolkata" || len(cfg.Origins) != 2 {
 		t.Errorf("got %+v, %v", cfg, err)
 	}
 }
@@ -123,5 +123,35 @@ func TestPasswd(t *testing.T) {
 	u, err := st.UserByEmail(t.Context(), "asha@example.com")
 	if err != nil || !auth.CheckPassword(u.Password, "a long new password") {
 		t.Errorf("the password did not change, %v", err)
+	}
+}
+
+func TestUnlock(t *testing.T) {
+	t.Setenv("DATABASE_URL", filepath.Join(t.TempDir(), "book.db"))
+	st, _, err := database(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.CreateUser(t.Context(), store.User{Email: "asha@example.com", Name: "Asha", Password: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TurnOnSecond(t.Context(), user.ID, "SECRET", 1, []string{"one", "two"}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"unlock", "Asha@Example.com"}, nil, &out); err != nil || !strings.Contains(out.String(), "The authenticator app is off.") {
+		t.Errorf("got %q, %v", out.String(), err)
+	}
+	user, err = st.User(t.Context(), user.ID)
+	left, _ := st.SparesLeft(t.Context(), user.ID)
+	if err != nil || user.Secret != "" || left != 0 {
+		t.Errorf("the account is still locked: %+v, %d codes, %v", user, left, err)
+	}
+	for _, args := range [][]string{{"unlock"}, {"unlock", "nobody@example.com"}, {"unlock", "asha@example.com"}} {
+		if err := run(args, nil, &out); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
 	}
 }

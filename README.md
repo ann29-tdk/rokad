@@ -19,10 +19,22 @@ It is live at https://rokad-eight.vercel.app. Press "Look inside with sample fig
 - Bring in a bank statement as CSV from HDFC, SBI, ICICI, Axis or a payment app. Names are cleaned up, categories are suggested, and what is already in the book is skipped. You check the list before anything is added.
 - Search and filter the passbook, download it as CSV, or see April to March as twelve stacks of notes.
 - Download the whole book as one file, open it in another account, or delete the account with everything in it.
-- Sign-up and password reset use a 6-digit code sent by email.
 - Anyone can look inside a sample book with made-up figures. It is deleted after a day.
 
 It works on a phone and on a wide screen, in light and dark, from the keyboard and with a screen reader.
+
+## Signing in
+
+![Scanning to sign in, letting the computer in from a phone, the second step, and the account page](docs/locks.png)
+
+- **Codes by email** confirm a new account, a new password and the deletion of an account.
+- **An authenticator app** adds a second step. The QR code for it is shown right after sign-up, and later on the Account page. Ten backup codes come with it, for the day the phone is lost. A new password chosen through email also needs the second step, so a stolen mailbox is not enough.
+- **Passkeys** open the book with a fingerprint, a face or the screen lock, without a password.
+- **Scan to sign in** shows a QR code on a computer. A phone where the book is already open scans it and picks the number on the screen, and the computer is in.
+- **Your devices** lists where the account is signed in, with the browser, the system, the city and the last use. Each one can be signed out from there.
+- **Emails** follow every new sign-in and sign-out with the device, the place and the time, as well as a changed password, a new passkey, a switched authenticator app and a deleted account. The ones about sign-ins can be switched off.
+
+The city is the one Vercel works out from the network address, so it can be a town nearby. Elsewhere the server does not know it and leaves it out.
 
 ## Run it
 
@@ -57,6 +69,8 @@ The password is an app password, which you create in your Google account. It can
 
 `vercel.json` runs the server in Singapore, the closest region to India that Neon offers there. Put the database in the same place, or change both.
 
+A passkey belongs to the address of the site. If you move to another domain, sign in with the password there and add a new one.
+
 ## Settings
 
 All settings are environment variables. None of them is needed to try the app on your own computer.
@@ -77,7 +91,10 @@ All settings are environment variables. None of them is needed to try the app on
 | `ORIGINS` | none | Other sites that may call the API, separated by commas |
 | `TZ_NAME` | `Asia/Kolkata` | Time zone that decides what day it is |
 
-If someone loses a password on a server without email, set a new one with `rokad passwd name@example.com`.
+Two commands help someone who is locked out. Run them where `DATABASE_URL` points to the same database.
+
+- `rokad passwd name@example.com` sets a new password.
+- `rokad unlock name@example.com` switches the authenticator app off, for a lost phone without backup codes.
 
 ## How it is built
 
@@ -88,7 +105,7 @@ web/bundle    Rust. Builds the app into hashed, compressed files
 server        Go. The API, the book-keeping, email, and the web files in one program
 fixtures      Real replies from the API, read by the tests on both sides
 e2e           Browser tests
-openapi.json  Description of all 48 API routes
+openapi.json  Description of all 68 API routes
 ```
 
 A few decisions behind it:
@@ -96,10 +113,13 @@ A few decisions behind it:
 - Money is counted in whole paise, never in fractions.
 - The server uses Go's standard library and two database drivers, nothing else.
 - Each route is declared once, with its input, output and errors. The checks, the API description and the tests all come from that declaration.
-- The first visit downloads about 500 KB, typeface included. After that the browser keeps it.
+- The first visit downloads about 580 KB, typeface included. After that the browser keeps it.
 - Animations only move, fade or tint, so they stay smooth on a slow phone. They switch off for people who ask their device for less motion.
 - The eight category colours were chosen to stay apart for colour-blind readers, in light and dark.
-- Passwords are stored as PBKDF2-SHA256 with 600,000 rounds. Codes, sessions and rate limits live in the database, so they survive a restart.
+- Passwords are stored as PBKDF2-SHA256 with 600,000 rounds. Session keys, emailed codes and backup codes are stored as hashes, and a passkey only as its public half. The secret of an authenticator app is stored as it is, because the server has to work out the same digits.
+- App codes follow RFC 6238 and work once. Passkeys follow WebAuthn, ask the device to check who is using it, and are tied to the address of the site.
+- Emails that nobody waits for go into a table together with the change they describe. They are sent after the answer, tried again when the mail server is down, and never sent twice by two servers.
+- Sessions, codes and rate limits live in the database, so they survive a restart.
 
 ## Tests
 
@@ -107,8 +127,8 @@ A few decisions behind it:
 | --- | --- |
 | `make test` | Every API route and every documented error on SQLite, with the race detector, plus the Rust rules with random input. Set `TEST_POSTGRES` to a Postgres address to run the same tests there too |
 | `make check` | Formatting and lints |
-| `make fuzz` | Broken amounts, statements and names, a minute each |
-| `make e2e` | The real app in Chrome, as a desktop and as a phone: accounts, entries, bills, goals, statements, every width from 320 to 2560 pixels, use from the keyboard, and automatic WCAG 2.2 AA checks |
+| `make fuzz` | Broken amounts, statements, names and passkeys, a minute each |
+| `make e2e` | The real app in Chrome, as a desktop and as a phone: accounts, authenticator codes, passkeys, scanning a real picture of the QR code, entries, bills, goals, statements, every width from 320 to 2560 pixels, use from the keyboard, and automatic WCAG 2.2 AA checks |
 | `make smooth` | Frame times while the app is used |
 | `make load` | A hundred people using a running server at once |
 
@@ -116,4 +136,4 @@ The tests, the checks, a short round of fuzzing and the browser tests run on eve
 
 ## Licence
 
-MIT. The typeface is Anek by Ek Type, under the SIL Open Font License in `web/app/fonts/OFL.txt`.
+MIT. The typeface is Anek by Ek Type, under the SIL Open Font License in `web/app/fonts/OFL.txt`. Country names come from the tz database, which is in the public domain. Names of passkey apps come from the community list [passkey-authenticator-aaguids](https://github.com/passkeydeveloper/passkey-authenticator-aaguids).

@@ -31,11 +31,14 @@ var (
 	errWrongLogin = &apiError{Status: http.StatusUnauthorized, Code: "wrong_login", Message: "That email and password do not match."}
 	errCrossSite  = &apiError{Status: http.StatusForbidden, Code: "cross_site", Message: "This request came from another site and was stopped."}
 	errClosed     = &apiError{Status: http.StatusForbidden, Code: "signups_closed", Message: "New accounts are closed on this server."}
-	errSampleOnly = &apiError{Status: http.StatusForbidden, Code: "sample_account", Message: "The sample book has no password. Create your own account to set one."}
+	errSampleOnly = &apiError{Status: http.StatusForbidden, Code: "sample_account", Message: "The sample book has no sign-in to change. Create your own account first."}
 	errNoSamples  = &apiError{Status: http.StatusForbidden, Code: "samples_closed", Message: "The sample book is switched off on this server."}
 	errMail       = &apiError{Status: http.StatusBadGateway, Code: "mail_failed", Message: "The email could not be sent. Check the address, then try again in a minute."}
 	errCodeGone   = &apiError{Status: http.StatusGone, Code: "code_expired", Message: "This code no longer works. Ask for a new one."}
 	errCodeStart  = &apiError{Status: http.StatusGone, Code: "start_again", Message: "This request has expired. Start again."}
+	errPasskey    = &apiError{Status: http.StatusUnauthorized, Code: "wrong_passkey", Message: "That passkey does not open an account here. Sign in with your password instead."}
+	errNewPasskey = &apiError{Status: http.StatusUnprocessableEntity, Code: "bad_passkey", Message: "This device made a passkey that Rokad cannot use. Try another device or browser."}
+	errScanGone   = &apiError{Status: http.StatusGone, Code: "scan_gone", Message: "This sign-in request has run out. Show a new code on the other screen."}
 	errBusy       = &apiError{Status: http.StatusServiceUnavailable, Code: "busy", Message: "The server is busy. Try again in a moment."}
 	errInternal   = &apiError{Status: http.StatusInternalServerError, Code: "server_error", Message: "Something broke on the server. Nothing was changed."}
 )
@@ -54,6 +57,10 @@ var storeErrors = []struct {
 	{store.ErrNotEmpty, &apiError{Status: http.StatusConflict, Code: "not_empty", Message: "A saved book can only be opened in an empty account."}},
 	{store.ErrNoCategory, invalid(map[string]string{"category_id": "Choose a category from the list."})},
 	{store.ErrNoGoal, invalid(map[string]string{"goal_id": "Choose a savings goal from the list."})},
+	{store.ErrOn, &apiError{Status: http.StatusConflict, Code: "already_on", Message: "The authenticator app is already on."}},
+	{store.ErrOff, &apiError{Status: http.StatusConflict, Code: "already_off", Message: "The authenticator app is not on."}},
+	{store.ErrPasskeys, &apiError{Status: http.StatusConflict, Code: "passkeys_full", Message: "Ten passkeys are saved already. Remove one first."}},
+	{store.ErrKnownPasskey, &apiError{Status: http.StatusConflict, Code: "passkey_known", Message: "This passkey is already saved."}},
 	{store.ErrCursor, invalid(map[string]string{"after": "This page marker is not valid."})},
 	{context.DeadlineExceeded, errBusy},
 }

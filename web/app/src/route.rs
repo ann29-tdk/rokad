@@ -12,6 +12,23 @@ pub enum Place {
     Join,
     SignIn,
     Forgot,
+    Scan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Code([u8; 26]);
+
+impl Code {
+    fn read(text: &str) -> Option<Code> {
+        let letters: [u8; 26] = text.as_bytes().try_into().ok()?;
+        letters.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()).then_some(Code(letters))
+    }
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(std::str::from_utf8(&self.0).unwrap_or_default())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,19 +36,20 @@ pub struct Route {
     pub place: Place,
     pub month: Option<Month>,
     pub year: Option<i32>,
+    pub code: Option<Code>,
 }
 
 impl Route {
     pub const fn to(place: Place) -> Route {
-        Route { place, month: None, year: None }
+        Route { place, month: None, year: None, code: None }
     }
 
     pub const fn month(place: Place, month: Option<Month>) -> Route {
-        Route { place, month, year: None }
+        Route { place, month, year: None, code: None }
     }
 
     pub fn year(year: i32) -> Route {
-        Route { place: Place::Year, month: None, year: Some(year) }
+        Route { year: Some(year), ..Route::to(Place::Year) }
     }
 
     pub fn inside(self) -> bool {
@@ -45,11 +63,12 @@ impl Route {
             "passbook" => Route::month(Place::Passbook, rest.parse().ok()),
             "plan" => Route::to(Place::Plan),
             "savings" => Route::to(Place::Savings),
-            "year" => Route { place: Place::Year, month: None, year: rest.parse().ok().filter(|y| (1970..=2199).contains(y)) },
+            "year" => Route { year: rest.parse().ok().filter(|y| (1970..=2199).contains(y)), ..Route::to(Place::Year) },
             "account" => Route::to(Place::Account),
             "join" => Route::to(Place::Join),
             "signin" => Route::to(Place::SignIn),
             "forgot" => Route::to(Place::Forgot),
+            "scan" => Route { code: Code::read(rest), ..Route::to(Place::Scan) },
             _ => Route::month(Place::Month, rest.parse().ok()),
         }
     }
@@ -67,6 +86,7 @@ impl fmt::Display for Route {
             Place::Join => "join",
             Place::SignIn => "signin",
             Place::Forgot => "forgot",
+            Place::Scan => "scan",
         };
         write!(f, "#{name}")?;
         if let Some(m) = self.month {
@@ -74,6 +94,9 @@ impl fmt::Display for Route {
         }
         if let Some(y) = self.year {
             write!(f, "-{y}")?;
+        }
+        if let Some(c) = self.code {
+            write!(f, "-{c}")?;
         }
         Ok(())
     }
@@ -95,6 +118,7 @@ mod tests {
             Route::to(Place::Plan),
             Route::to(Place::SignIn),
             Route::to(Place::Account),
+            Route { code: Code::read("abcdefghijklmnopqrstuv2345"), ..Route::to(Place::Scan) },
         ] {
             assert_eq!(Route::read(&r.to_string()), r);
         }
@@ -102,5 +126,9 @@ mod tests {
         assert_eq!(Route::read("#nonsense-1"), Route::to(Place::Month));
         assert_eq!(Route::read("#month-2026-99"), Route::to(Place::Month));
         assert_eq!(Route::read("#year-abc"), Route::to(Place::Year));
+        for bad in ["#scan", "#scan-", "#scan-short", "#scan-ABCDEFGHIJKLMNOPQRSTUV2345", "#scan-abcdefghijklmnopqrstuv234\u{e9}"] {
+            assert_eq!(Route::read(bad), Route::to(Place::Scan));
+        }
+        assert!(Route::read("#scan-abcdefghijklmnopqrstuv2345").code.is_some());
     }
 }

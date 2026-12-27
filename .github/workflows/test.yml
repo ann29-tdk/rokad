@@ -43,6 +43,8 @@ jobs:
           go test ./internal/money -fuzz FuzzParse -fuzztime 15s
           go test ./internal/statement -fuzz FuzzRead -fuzztime 15s
           go test ./internal/statement -fuzz FuzzTidy -fuzztime 15s
+          go test ./internal/passkey -fuzz FuzzRegister -fuzztime 15s
+          go test ./internal/passkey -fuzz FuzzVerify -fuzztime 15s
       - name: The API description is current
         run: go run ./cmd/rokad openapi | diff ../openapi.json -
 

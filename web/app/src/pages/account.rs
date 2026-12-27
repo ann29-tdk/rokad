@@ -1,9 +1,10 @@
 use super::bills::ordinal;
+use super::safety::{Devices, Locks};
 use crate::net::Body;
 use crate::state::{Deed, expect_app, set_theme};
-use crate::ui::{Field, Headline, Pick, Wrong};
+use crate::ui::{Digits, Field, Headline, Pick, Resend, Wrong};
 use leptos::prelude::*;
-use rokad_core::api::{Fault, User};
+use rokad_core::api::{Fault, Ticket, User};
 use rokad_core::say::Bit;
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
@@ -29,7 +30,10 @@ pub fn Account() -> impl IntoView {
         <div class="account">
             <Profile user=user />
             <Files />
-            <Show when=move || !sample.get()><Password /></Show>
+            <Show when=move || !sample.get()>
+                <Locks />
+                <Devices />
+            </Show>
             <Leave sample=sample />
         </div>
     }
@@ -119,68 +123,64 @@ fn Files() -> impl IntoView {
 }
 
 #[component]
-fn Password() -> impl IntoView {
+fn Leave(sample: Memo<bool>) -> impl IntoView {
     let app = expect_app();
-    let current = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let deed = Deed::new();
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        deed.run("POST", "/api/me/password".into(), Body::Json(json!({"current": current.get_untracked(), "password": password.get_untracked()})), move |()| {
-            current.set(String::new());
-            password.set(String::new());
-            app.say("Password changed. Other devices are signed out.");
-        });
-    };
+    let out = Deed::new();
+    let sure = RwSignal::new(false);
     view! {
         <section>
-            <h2>"Password"</h2>
-            <form class="form" on:submit=save novalidate>
-                <Field label="Current password" name="current" value=current fault=deed.fault kind="password" auto="current-password" most=200 />
-                <Field label="New password" name="password" value=password fault=deed.fault kind="password" auto="new-password" most=200 hint="At least 8 characters." />
-                <Wrong fault=deed.fault />
-                <button class="btn" aria-busy=move || deed.busy.get().to_string()>"Change password"</button>
-            </form>
+            <h2>"Leave"</h2>
+            <div class="acts">
+                <button type="button" class="btn line" aria-busy=move || out.busy.get().to_string() on:click=move |_| out.run("POST", "/api/sign-out".into(), Body::None, move |()| app.signed_out())>"Sign out"</button>
+                <Show when=move || !sure.get()><button type="button" class="link risk" on:click=move |_| sure.set(true)>"Delete my account"</button></Show>
+            </div>
+            <Show when=move || sure.get()><Close sample=sample keep=move |()| sure.set(false) /></Show>
         </section>
     }
 }
 
 #[component]
-fn Leave(sample: Memo<bool>) -> impl IntoView {
+fn Close(sample: Memo<bool>, #[prop(into)] keep: Callback<()>) -> impl IntoView {
     let app = expect_app();
-    let out = Deed::new();
-    let others = Deed::new();
+    let mailed = move || !sample.get() && app.start.with(|s| s.as_ref().is_some_and(|s| s.mail));
     let close = Deed::new();
-    let sure = RwSignal::new(false);
     let password = RwSignal::new(String::new());
-    let shut = move |ev: leptos::ev::SubmitEvent| {
+    let code = RwSignal::new(String::new());
+    let ticket = RwSignal::new(None::<Ticket>);
+    let key = move || ticket.with(|t| t.as_ref().and_then(|t| t.ticket.clone()));
+    let act = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        close.run("POST", "/api/me/close".into(), Body::Json(json!({"password": password.get_untracked()})), move |()| {
+        let key = untrack(key);
+        if untrack(mailed) && key.is_none() {
+            return close.run("POST", "/api/me/close/code".into(), Body::None, move |t| ticket.set(Some(t)));
+        }
+        let body = json!({"ticket": key.unwrap_or_default(), "code": code.get_untracked(), "password": password.get_untracked()});
+        close.run("POST", "/api/me/close".into(), Body::Json(body), move |()| {
             app.signed_out();
             app.say("Your account and everything in it is deleted.");
         });
     };
+    let sent = move || ticket.with(Option::is_some);
     view! {
-        <section>
-            <h2>"Leave"</h2>
-            <div class="acts">
-                <button type="button" class="btn line" on:click=move |_| out.run("POST", "/api/sign-out".into(), Body::None, move |()| app.signed_out())>"Sign out"</button>
-                <Show when=move || !sample.get()>
-                    <button type="button" class="link" on:click=move |_| others.run("POST", "/api/sign-out-others".into(), Body::None, move |()| app.say("Every other device is signed out."))>"Sign out other devices"</button>
-                </Show>
-                <Show when=move || !sure.get()><button type="button" class="link risk" on:click=move |_| sure.set(true)>"Delete my account"</button></Show>
-            </div>
-            <Show when=move || sure.get()>
-                <form class="form warn" on:submit=shut novalidate>
+        <form class="form warn" on:submit=act novalidate>
+            {move || match ticket.get() {
+                Some(t) => view! {
+                    <p>"We sent a code to "<b>{t.email}</b>". Typing it here deletes the account, and there is no way back."</p>
+                    <Digits value=code deed=close />
+                }
+                    .into_any(),
+                None => view! {
                     <p>"This deletes every entry, bill and goal for good. Save the whole book first if you may want it back."</p>
-                    <Show when=move || !sample.get()><Field label="Your password" name="password" value=password fault=close.fault kind="password" auto="current-password" most=200 /></Show>
+                    <Show when=move || !sample.get() && !mailed()><Field label="Your password" name="password" value=password fault=close.fault kind="password" auto="current-password" most=200 /></Show>
                     <Wrong fault=close.fault />
-                    <div class="acts">
-                        <button class="btn risk" aria-busy=move || close.busy.get().to_string()>"Delete everything"</button>
-                        <button type="button" class="link" on:click=move |_| sure.set(false)>"Keep my account"</button>
-                    </div>
-                </form>
-            </Show>
-        </section>
+                }
+                    .into_any(),
+            }}
+            <div class="acts">
+                <button class="btn risk" aria-busy=move || close.busy.get().to_string()>{move || if mailed() && !sent() { "Email me a code" } else { "Delete everything" }}</button>
+                {move || key().map(|k| view! { <Resend path="/api/me/close/resend" ticket=k deed=close /> })}
+                <button type="button" class="link" on:click=move |_| keep.run(())>"Keep my account"</button>
+            </div>
+        </form>
     }
 }

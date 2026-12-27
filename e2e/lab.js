@@ -1,9 +1,12 @@
 import { expect, test as base } from '@playwright/test'
+import readQR from 'jsqr'
 import { spawn } from 'node:child_process'
+import { createHmac } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PNG } from 'pngjs'
 
 const binary = process.env.ROKAD || join(import.meta.dirname, '../server/bin/rokad')
 
@@ -38,7 +41,8 @@ class Mailbox {
         if (body) {
           if (line !== '.') body.push(line)
           else {
-            this.letters.push({ to, text: body.join('\n') })
+            const raw = body.join('\n')
+            this.letters.push({ to, raw, subject: raw.match(/^Subject: (.*)$/m)[1], text: plain(raw) })
             body = null
             say('250 kept')
           }
@@ -57,18 +61,24 @@ class Mailbox {
     say('220 mailbox')
   }
 
-  to(address) {
-    return this.letters.filter(l => l.to === address.toLowerCase())
+  to(address, subject = /./) {
+    return this.letters.filter(l => l.to === address.toLowerCase() && subject.test(l.subject))
   }
 
-  async wait(address, count = 1) {
-    await expect.poll(() => this.to(address).length, { message: `letters to ${address}` }).toBeGreaterThanOrEqual(count)
-    return this.to(address)[count - 1].text
+  async letter(address, subject, count = 1) {
+    await expect.poll(() => this.to(address, subject).length, { message: `letters to ${address} about ${subject}` }).toBeGreaterThanOrEqual(count)
+    return this.to(address, subject)[count - 1]
   }
 
   async code(address, count = 1) {
-    return (await this.wait(address, count)).match(/^Subject: (\d{6}) /m)[1]
+    return (await this.letter(address, /^\d{6} is your /, count)).subject.slice(0, 6)
   }
+}
+
+function plain(raw) {
+  const [, part] = raw.split('Content-Transfer-Encoding: quoted-printable\n\n')
+  const bytes = part.split('\n--')[0].replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+  return Buffer.from(bytes, 'latin1').toString('utf8')
 }
 
 async function freePort() {
@@ -101,6 +111,18 @@ async function serve(extra) {
 let people = 0
 let addresses = 0
 
+const laptopAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
+
+function listen(page) {
+  const trouble = []
+  page.on('pageerror', e => trouble.push(`page error: ${e.message}`))
+  page.on('console', m => {
+    const refused = /status of 4\d\d/.test(m.text()) && m.location().url.includes('/api/')
+    if (['error', 'warning'].includes(m.type()) && !refused) trouble.push(`${m.type()}: ${m.text().split('\n')[0]} ${m.location().url}`)
+  })
+  return trouble
+}
+
 export const test = base.extend({
   lab: [
     async ({}, use) => {
@@ -114,6 +136,15 @@ export const test = base.extend({
     },
     { scope: 'worker' },
   ],
+
+  paused: async ({}, use) => {
+    const mailbox = new Mailbox()
+    await mailbox.open()
+    const server = await serve({ MAIL_URL: `smtp://127.0.0.1:${mailbox.port}`, MAIL_FROM: 'Rokad <book@rokad.test>', AWAIT_MAIL: 'on' })
+    await use({ url: server.url, mailbox })
+    await server.stop()
+    mailbox.close()
+  },
 
   unposted: async ({}, use) => {
     const server = await serve({ MAIL_URL: '', VERIFY_EMAIL: 'auto', AWAIT_MAIL: 'on' })
@@ -131,14 +162,19 @@ export const test = base.extend({
   allowed: [[], { option: true }],
 
   page: async ({ page, allowed }, use) => {
-    const trouble = []
-    page.on('pageerror', e => trouble.push(`page error: ${e.message}`))
-    page.on('console', m => {
-      const refused = /status of 4\d\d/.test(m.text()) && m.location().url.includes('/api/')
-      if (['error', 'warning'].includes(m.type()) && !refused) trouble.push(`${m.type()}: ${m.text().split('\n')[0]} ${m.location().url}`)
-    })
+    const trouble = listen(page)
     await use(page)
     expect(trouble.filter(t => !allowed.some(a => a.test(t))), 'errors in the browser').toEqual([])
+  },
+
+  laptop: async ({ browser, baseURL }, use) => {
+    addresses += 1
+    const context = await browser.newContext({ baseURL, viewport: { width: 1366, height: 800 }, userAgent: laptopAgent, extraHTTPHeaders: { 'X-Forwarded-For': `10.251.${Math.floor(addresses / 250)}.${(addresses % 250) + 1}` } })
+    const page = await context.newPage()
+    const trouble = listen(page)
+    await use(page)
+    await context.close()
+    expect(trouble, 'errors in the browser').toEqual([])
   },
 
   person: async ({ lab, page }, use) => {
@@ -198,4 +234,37 @@ export async function salary(page, slip = {}) {
   const reply = await page.request.put(`/api/slips/${month}`, { data: { once: false, gross: 5_000_000, pf: 180_000, tax: 20_000, tax_feb: 30_000, other: 0, employer_pf: 180_000, ...slip } })
   expect(reply.ok()).toBeTruthy()
   return month
+}
+
+export async function scanned(code) {
+  const { data, width, height } = PNG.sync.read(await code.screenshot())
+  const found = readQR(new Uint8ClampedArray(data), width, height)
+  expect(found, 'a camera can read the code').not.toBeNull()
+  return found.data
+}
+
+export function appCode(secret, steps = 0) {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  const bits = [...secret].map(c => letters.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const key = Buffer.from(bits.match(/.{8}/g).map(b => parseInt(b, 2)))
+  const step = Buffer.alloc(8)
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + steps))
+  const sum = createHmac('sha1', key).update(step).digest()
+  return String((sum.readUInt32BE(sum[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+export async function turnOnApp(page, password) {
+  const { ticket, secret } = await (await page.request.post('/api/authenticator', { data: { password } })).json()
+  const done = await page.request.post('/api/authenticator/confirm', { data: { ticket, code: appCode(secret, -1) } })
+  expect(done.status()).toBe(200)
+  return { secret, codes: (await done.json()).codes }
+}
+
+export async function fingerprint(page, options = {}) {
+  const wire = await page.context().newCDPSession(page)
+  await wire.send('WebAuthn.enable')
+  const { authenticatorId } = await wire.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, ...options },
+  })
+  return { wire, authenticatorId }
 }

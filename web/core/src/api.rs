@@ -85,8 +85,97 @@ pub struct User {
     pub name: String,
     pub payday: u8,
     pub theme: String,
+    pub notices: bool,
     pub sample: bool,
     pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Entered {
+    pub user: Option<User>,
+    pub second: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub device: String,
+    pub place: String,
+    pub since: i64,
+    pub seen: i64,
+    pub here: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Devices {
+    pub devices: Vec<Device>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Passkey {
+    pub id: String,
+    pub name: String,
+    pub synced: bool,
+    pub created_at: i64,
+    pub used_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Security {
+    pub app: bool,
+    pub backup_codes: u32,
+    pub passkeys: Vec<Passkey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AppSetup {
+    pub ticket: String,
+    pub secret: String,
+    pub address: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Spares {
+    pub codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Scan {
+    pub key: String,
+    pub code: String,
+    pub number: u32,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanStep {
+    #[default]
+    Waiting,
+    Seen,
+    Approved,
+    Refused,
+    Gone,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ScanState {
+    pub state: ScanStep,
+    pub user: Option<User>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ScanAsk {
+    pub device: String,
+    pub place: String,
+    pub choices: Vec<u32>,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ScanAnswer {
+    pub allowed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

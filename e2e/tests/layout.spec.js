@@ -1,4 +1,4 @@
-import { expect, open, salary, sheet, test, today } from '../lab.js'
+import { expect, open, salary, sheet, test, today, turnOnApp } from '../lab.js'
 
 const pages = ['month', 'passbook', 'plan', 'savings', 'year', 'account']
 const widths = [320, 360, 390, 412, 540, 768, 820, 1024, 1280, 1440, 1920, 2560]
@@ -19,7 +19,7 @@ const look = page =>
       cut: all.filter(el => el.children.length === 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'hidden').map(name),
       small: [...document.querySelectorAll('a,button,input,select,label.check,label.link')]
         .filter(seen)
-        .filter(el => !el.closest('.stack,.tray,.road,.book tr'))
+        .filter(el => !el.closest('.stack,.tray,.road,.book tr') && !el.matches('label.check input'))
         .map(el => ({ el, r: el.getBoundingClientRect() }))
         .filter(({ r }) => r.height < 40 || r.width < 24)
         .map(({ el, r }) => `${name(el)} ${Math.round(r.width)}x${Math.round(r.height)}`),
@@ -53,6 +53,41 @@ test('the first page fits every width', async ({ page }) => {
       expect.soft(found.outside, `${place} at ${width}`).toEqual([])
     }
   }
+})
+
+test('every step of signing in fits every width', async ({ page, person }) => {
+  test.setTimeout(150_000)
+  const check = async step => {
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 700 })
+      const found = await look(page)
+      expect.soft(found.sideways, `${step} at ${width}`).toBeLessThanOrEqual(0)
+      expect.soft(found.outside, `${step} at ${width}`).toEqual([])
+      expect.soft(found.cut, `${step} at ${width}`).toEqual([])
+      if (width < 760) expect.soft(found.small, `${step} at ${width} has targets that are hard to press`).toEqual([])
+    }
+    await page.setViewportSize({ width: 1366, height: 800 })
+  }
+  await turnOnApp(page, person.password)
+  await open(page, 'account')
+  await expect(page.getByRole('button', { name: 'Make new ones' })).toBeVisible()
+  await check('the account')
+  const { code } = await (await page.request.post('/api/scan')).json()
+  await page.goto(`/#scan-${code}`)
+  await expect(page.locator('.tokens')).toBeVisible()
+  await check('letting a device in')
+  await page.request.post('/api/sign-out')
+  await page.goto('/#signin')
+  await page.reload()
+  await page.getByRole('button', { name: 'Scan with your phone' }).click()
+  await expect(page.locator('.qr')).toBeVisible()
+  await check('the code for a phone')
+  await page.getByRole('button', { name: 'Use my password instead' }).click()
+  await page.getByLabel('Email', { exact: true }).fill(person.email)
+  await page.getByLabel('Password', { exact: true }).fill(person.password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByLabel('6-digit code')).toBeVisible()
+  await check('the second step')
 })
 
 test('every form fits a small phone and a desktop', async ({ page, sample }) => {
@@ -89,6 +124,33 @@ test('every form fits a small phone and a desktop', async ({ page, sample }) => 
         await last.scrollIntoViewIfNeeded()
         await expect.soft(last, where).toBeInViewport({ ratio: 0.9 })
       }
+      await page.keyboard.press('Escape')
+      await expect(page.locator('dialog.sheet[open]')).toHaveCount(0)
+    }
+  }
+})
+
+test('the forms for the locks fit a small phone and a desktop', async ({ page, person }) => {
+  for (const [width, height] of [[320, 568], [390, 844], [1366, 768]]) {
+    await page.setViewportSize({ width, height })
+    await open(page, 'account')
+    for (const press of ['Change it', 'Set up', 'Add one']) {
+      await page.getByRole('button', { name: press }).click()
+      const frame = await sheet(page)
+      if (press === 'Set up') {
+        await frame.getByLabel('Your password').fill(person.password)
+        await frame.getByRole('button', { name: 'Show the QR code' }).click()
+        await expect(frame.locator('.qr')).toBeVisible()
+      }
+      const box = await frame.evaluate(d => {
+        const r = d.getBoundingClientRect()
+        const leaf = d.querySelector('.leaf')
+        const past = [...d.querySelectorAll('*')].filter(e => !e.closest('.hush') && e.getBoundingClientRect().right > r.right + 1).map(e => e.className)
+        return { wide: leaf.scrollWidth - leaf.clientWidth, past, bottom: r.bottom }
+      })
+      expect.soft(box.wide, `${press} at ${width}`).toBeLessThanOrEqual(0)
+      expect.soft(box.past, `${press} at ${width}`).toEqual([])
+      expect.soft(box.bottom, `${press} at ${width}`).toBeLessThanOrEqual(height + 1)
       await page.keyboard.press('Escape')
       await expect(page.locator('dialog.sheet[open]')).toHaveCount(0)
     }

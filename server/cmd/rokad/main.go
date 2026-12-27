@@ -57,8 +57,13 @@ func run(args []string, in io.Reader, out io.Writer) error {
 			return errors.New("use: rokad passwd name@example.com, then type the new password")
 		}
 		return passwd(args[1], in, out)
+	case "unlock":
+		if len(args) != 2 {
+			return errors.New("use: rokad unlock name@example.com, to sign in without the authenticator app")
+		}
+		return unlock(args[1], out)
 	}
-	return fmt.Errorf("unknown command %q, use serve, health, openapi or passwd", command)
+	return fmt.Errorf("unknown command %q, use serve, health, openapi, passwd or unlock", command)
 }
 
 func env(name, fallback string) string {
@@ -148,7 +153,7 @@ func settings(log *slog.Logger) (cfg api.Config, err error) {
 		hops, verify = 1, "auto"
 	}
 	cfg = api.Config{
-		Secure: flag("SECURE", true), Signups: flag("SIGNUPS", true), Samples: flag("SAMPLES", true), AwaitMail: flag("AWAIT_MAIL", paused),
+		Secure: flag("SECURE", true), Signups: flag("SIGNUPS", true), Samples: flag("SAMPLES", true), AwaitMail: flag("AWAIT_MAIL", paused), Places: paused,
 		Hops: number("TRUSTED_HOPS", hops), PerMinute: number("PER_MINUTE", 600), Version: named(version), Log: log,
 	}
 	if v := env("ORIGINS", ""); v != "" {
@@ -214,18 +219,18 @@ func serve() error {
 	case <-ctx.Done():
 	}
 	log.Info("stopping")
-	last, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	last, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	err = server.Shutdown(last)
 	app.Wait()
-	return err
+	return errors.Join(err, app.Deliver(last))
 }
 
 func sweep(ctx context.Context, app *api.Server, log *slog.Logger) {
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
 	for {
-		if err := app.Sweep(ctx); err != nil && ctx.Err() == nil {
+		if err := errors.Join(app.Sweep(ctx), app.Deliver(ctx)); err != nil && ctx.Err() == nil {
 			log.Error("clean up failed", "error", err.Error())
 		}
 		select {
@@ -249,6 +254,33 @@ func health() error {
 	return nil
 }
 
+func find(ctx context.Context, email string) (*store.Store, store.User, error) {
+	st, _, err := database(ctx)
+	if err != nil {
+		return nil, store.User{}, err
+	}
+	user, err := st.UserByEmail(ctx, strings.ToLower(email))
+	if err != nil {
+		st.Close()
+		return nil, store.User{}, fmt.Errorf("no account for %s", email)
+	}
+	return st, user, nil
+}
+
+func unlock(email string, out io.Writer) error {
+	ctx := context.Background()
+	st, user, err := find(ctx, email)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.TurnOffSecond(ctx, user.ID); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "The authenticator app is off. The password alone opens the account again.")
+	return nil
+}
+
 func passwd(email string, in io.Reader, out io.Writer) error {
 	ctx := context.Background()
 	fmt.Fprint(out, "New password: ")
@@ -260,15 +292,11 @@ func passwd(email string, in io.Reader, out io.Writer) error {
 	if len(password) < 8 {
 		return errors.New("use at least 8 characters")
 	}
-	st, _, err := database(ctx)
+	st, user, err := find(ctx, email)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	user, err := st.UserByEmail(ctx, strings.ToLower(email))
-	if err != nil {
-		return fmt.Errorf("no account for %s", email)
-	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		return err

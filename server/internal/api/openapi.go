@@ -117,7 +117,7 @@ func parameters(t reflect.Type, s *schemas) (params []object, body bool) {
 
 var statusOf = sync.OnceValue(func() map[string]int {
 	out := map[string]int{"bad_json": 400, "not_json": 415, "invalid": 422, "wrong_code": 422, "unreadable": 422, "email_taken": 409, "too_many": 429, "too_large": 413}
-	for _, e := range []*apiError{errNotFound, errSignedOut, errWrongLogin, errClosed, errSampleOnly, errNoSamples, errMail, errCodeGone, errCodeStart, errBusy, errInternal, errCrossSite} {
+	for _, e := range []*apiError{errNotFound, errSignedOut, errWrongLogin, errClosed, errSampleOnly, errNoSamples, errMail, errCodeGone, errCodeStart, errPasskey, errNewPasskey, errScanGone, errBusy, errInternal, errCrossSite} {
 		out[e.Code] = e.Status
 	}
 	for _, m := range storeErrors {

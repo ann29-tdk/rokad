@@ -36,6 +36,8 @@ fuzz:
 	cd server && go test ./internal/money -fuzz FuzzParse -fuzztime 60s
 	cd server && go test ./internal/statement -fuzz FuzzRead -fuzztime 60s
 	cd server && go test ./internal/statement -fuzz FuzzTidy -fuzztime 60s
+	cd server && go test ./internal/passkey -fuzz FuzzRegister -fuzztime 60s
+	cd server && go test ./internal/passkey -fuzz FuzzVerify -fuzztime 60s
 
 e2e: build
 	cd e2e && npm ci && npx playwright test

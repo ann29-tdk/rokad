@@ -14,6 +14,6 @@ export default defineConfig({
   use: { locale: 'en-IN', timezoneId: 'Asia/Kolkata', trace: 'retain-on-failure', ...chrome },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1366, height: 800 } } },
-    { name: 'phone', use: { ...devices['Pixel 7'], ...chrome }, testMatch: /(account|book|access)\.spec\.js/ },
+    { name: 'phone', use: { ...devices['Pixel 7'], ...chrome }, testMatch: /(account|book|access|safety)\.spec\.js/ },
   ],
 })

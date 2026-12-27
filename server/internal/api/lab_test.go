@@ -160,7 +160,7 @@ func newLab(t *testing.T, kind string, st *store.Store, tweaks ...func(*Config))
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Signups: true, Samples: true, VerifyEmail: true, Mail: l.mail, Zone: india, Now: l.clock.Now, Version: "test", PerMinute: 100000}
+	cfg := Config{Signups: true, Samples: true, VerifyEmail: true, Mail: l.mail, Places: true, Zone: india, Now: l.clock.Now, Version: "test", PerMinute: 100000}
 	for _, tweak := range tweaks {
 		tweak(&cfg)
 	}
@@ -171,13 +171,17 @@ func newLab(t *testing.T, kind string, st *store.Store, tweaks ...func(*Config))
 	app.seen = l.record
 	l.app = app
 	l.http = httptest.NewServer(app)
-	t.Cleanup(func() { l.http.Close() })
+	t.Cleanup(func() {
+		l.http.Close()
+		l.app.Wait()
+	})
 	return l
 }
 
 func (l *lab) restart() {
 	l.t.Helper()
 	l.http.Close()
+	l.app.Wait()
 	app, err := New(l.app.store, l.app.cfg)
 	if err != nil {
 		l.t.Fatal(err)
@@ -331,13 +335,32 @@ func plain(body []byte) []byte {
 }
 
 type client struct {
-	l    *lab
-	http *http.Client
+	l     *lab
+	http  *http.Client
+	agent string
+	city  string
 }
 
 func (l *lab) client() *client {
 	jar, _ := cookiejar.New(nil)
-	return &client{l, &http.Client{Jar: jar, Timeout: 30 * time.Second}}
+	return &client{l: l, http: &http.Client{Jar: jar, Timeout: 30 * time.Second}}
+}
+
+const (
+	laptopAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+	phoneAgent  = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36"
+)
+
+func (l *lab) laptop() *client {
+	c := l.client()
+	c.agent, c.city = laptopAgent, "Ranchi"
+	return c
+}
+
+func (l *lab) phone() *client {
+	c := l.client()
+	c.agent, c.city = phoneAgent, "New%20Delhi"
+	return c
 }
 
 type answer struct {
@@ -372,6 +395,13 @@ func (c *client) send(method, path string, body any, headers ...string) *answer 
 	}
 	if kind != "" {
 		req.Header.Set("Content-Type", kind)
+	}
+	if c.agent != "" {
+		req.Header.Set("User-Agent", c.agent)
+	}
+	if c.city != "" {
+		req.Header.Set("X-Vercel-Ip-City", c.city)
+		req.Header.Set("X-Vercel-Ip-Country", "IN")
 	}
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
@@ -482,30 +512,71 @@ func (a *answer) wants(pairs ...any) *answer {
 	return a
 }
 
-var sixDigits = regexp.MustCompile(`\b\d{6}\b`)
+var (
+	sixDigits  = regexp.MustCompile(`\b\d{6}\b`)
+	codeTitles = regexp.MustCompile(`^(\d{6}) is your `)
+)
 
 func (l *lab) lastCode() string {
 	l.t.Helper()
 	l.app.Wait()
-	all := l.mail.all()
-	if len(all) == 0 {
-		l.t.Fatal("no mail was sent")
+	for _, letter := range slices.Backward(l.mail.all()) {
+		if code := codeTitles.FindStringSubmatch(letter.Subject); code != nil {
+			return code[1]
+		}
 	}
-	code := sixDigits.FindString(all[len(all)-1].Text)
-	if code == "" {
-		l.t.Fatalf("no code in %q", all[len(all)-1].Text)
+	l.t.Fatal("no code was mailed")
+	return ""
+}
+
+func (l *lab) titles(to string) []string {
+	l.t.Helper()
+	l.app.Wait()
+	var out []string
+	for _, letter := range l.mail.all() {
+		if letter.To == to {
+			out = append(out, letter.Subject)
+		}
 	}
-	return code
+	return out
+}
+
+func (l *lab) lastLetter(to, subject string) mail.Message {
+	l.t.Helper()
+	l.app.Wait()
+	for _, letter := range slices.Backward(l.mail.all()) {
+		if letter.To == to && letter.Subject == subject {
+			return letter
+		}
+	}
+	l.t.Fatalf("no letter %q went to %s, only %q", subject, to, l.titles(to))
+	return mail.Message{}
 }
 
 const pass = "chai at the bus stand"
 
 func (l *lab) join(name string) *client {
 	l.t.Helper()
-	c := l.client()
+	return l.client().join(name)
+}
+
+func (c *client) join(name string) *client {
+	l := c.l
+	l.t.Helper()
 	a := c.post("/api/join", object2{"name": name, "email": name + "@example.com", "password": pass}).is(202)
 	c.post("/api/join/confirm", object2{"ticket": a.str("ticket"), "code": l.lastCode()}).is(201)
+	l.app.Wait()
 	return c
+}
+
+func (c *client) signIn(name string) *answer {
+	c.l.t.Helper()
+	return c.post("/api/sign-in", object2{"email": name + "@example.com", "password": pass}).is(200)
+}
+
+func (c *client) isOut() {
+	c.l.t.Helper()
+	c.send("GET", "/api/slips", nil).fails(401, "signed_out")
 }
 
 func (c *client) category(name string) string {

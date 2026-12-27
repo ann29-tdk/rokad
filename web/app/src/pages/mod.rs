@@ -1,10 +1,12 @@
 mod account;
 mod bills;
 mod cover;
+mod doors;
 mod entry;
 mod month;
 mod passbook;
 mod plan;
+mod safety;
 mod savings;
 mod shell;
 mod statement;
@@ -13,9 +15,11 @@ mod year;
 pub use bills::{BillForm, BillSheet};
 pub use entry::EntrySheet;
 pub use plan::{CategoryForm, SlipSheet};
+pub use safety::{AppOffSheet, AppOnSheet, PasskeySheet, PasswordSheet, SparesSheet};
 pub use savings::GoalForm;
 pub use statement::StatementSheet;
 
+use crate::route::Place;
 use crate::state::{self, expect_app};
 use crate::ui::art::BROKEN;
 use crate::ui::{Art, Sheets};
@@ -27,6 +31,7 @@ enum Stage {
     Boot,
     Down,
     Cover,
+    Asked,
     Inside,
 }
 
@@ -34,6 +39,7 @@ enum Stage {
 pub fn App() -> impl IntoView {
     let app = state::App::launch();
     let stage = Memo::new(move |_| match (app.start.with(Option::is_some), app.user.with(Option::is_some)) {
+        (_, true) if app.route.get().place == Place::Scan => Stage::Asked,
         (_, true) => Stage::Inside,
         (true, false) => Stage::Cover,
         (false, false) if app.failed.with(Option::is_some) => Stage::Down,
@@ -44,6 +50,7 @@ pub fn App() -> impl IntoView {
             Stage::Boot => view! { <Boot /> }.into_any(),
             Stage::Down => view! { <Down /> }.into_any(),
             Stage::Cover => view! { <cover::Cover /> }.into_any(),
+            Stage::Asked => view! { <doors::Asked /> }.into_any(),
             Stage::Inside => view! { <shell::Shell /> }.into_any(),
         }}
         <Show when=move || app.opening.get()>

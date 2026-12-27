@@ -80,6 +80,11 @@ pub fn Sheets() -> impl IntoView {
                         Sheet::EditGoal(goal) => view! { <pages::GoalForm goal=goal /> }.into_any(),
                         Sheet::Category(category) => view! { <pages::CategoryForm category=category /> }.into_any(),
                         Sheet::Statement => view! { <pages::StatementSheet /> }.into_any(),
+                        Sheet::Password => view! { <pages::PasswordSheet /> }.into_any(),
+                        Sheet::AppOn => view! { <pages::AppOnSheet /> }.into_any(),
+                        Sheet::AppOff => view! { <pages::AppOffSheet /> }.into_any(),
+                        Sheet::NewSpares => view! { <pages::SparesSheet /> }.into_any(),
+                        Sheet::NewPasskey => view! { <pages::PasskeySheet /> }.into_any(),
                     })
             }}
         </dialog>

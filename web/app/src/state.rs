@@ -108,6 +108,11 @@ pub enum Sheet {
     EditGoal(Option<Goal>),
     Category(Option<Category>),
     Statement,
+    Password,
+    AppOn,
+    AppOff,
+    NewSpares,
+    NewPasskey,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,19 +163,25 @@ pub struct App {
     pub bills: Cache<(), Bills>,
     pub slips: Cache<(), Slips>,
     pub words: Cache<(), Words>,
+    pub security: Cache<(), Security>,
+    pub devices: Cache<(), Devices>,
+}
+
+fn address() -> Route {
+    Route::read(&window().location().hash().unwrap_or_default())
 }
 
 pub const ENTRIES_SHOWN: usize = 500;
+const MINUTE: f64 = 60_000.0;
 
 impl App {
     pub fn launch() -> App {
         let epoch = RwSignal::new(1);
-        let hash = window().location().hash().unwrap_or_default();
         let app = App {
             start: RwSignal::new(None),
             failed: RwSignal::new(None),
             user: RwSignal::new(None),
-            route: RwSignal::new(Route::read(&hash)),
+            route: RwSignal::new(address()),
             today: RwSignal::new(Date { y: 2026, m: 12, d: 1 }),
             sheet: RwSignal::new(None),
             toast: RwSignal::new(None),
@@ -186,12 +197,11 @@ impl App {
             bills: Cache::new(epoch, |()| "/api/bills".into()),
             slips: Cache::new(epoch, |()| "/api/slips".into()),
             words: Cache::new(epoch, |()| "/api/words".into()),
+            security: Cache::new(epoch, |()| "/api/security".into()),
+            devices: Cache::new(epoch, |()| "/api/devices".into()),
         };
         APP.with(|a| a.set(Some(app)));
-        window_event_listener(leptos::ev::hashchange, move |_| {
-            let next = Route::read(&window().location().hash().unwrap_or_default());
-            app.travel(next);
-        });
+        window_event_listener(leptos::ev::hashchange, move |_| app.travel(address()));
         window_event_listener(leptos::ev::visibilitychange, move |_| {
             if !document().hidden() {
                 app.recheck();
@@ -238,9 +248,12 @@ impl App {
         if next == self.route.get_untracked() {
             return;
         }
+        if net::silence() > MINUTE {
+            self.recheck();
+        }
         let same = next.place == self.route.get_untracked().place;
         let go = move || {
-            self.route.set(next);
+            self.route.set(address());
             if !same {
                 window().scroll_to_with_x_and_y(0.0, 0.0);
             }
@@ -277,7 +290,7 @@ impl App {
         set_theme(&user.theme);
         self.user.set(Some(user));
         self.deal.set(true);
-        self.opening.set(opened && moving());
+        self.opening.set(opened && moving() && self.route.get_untracked().place != Place::Scan);
         if !self.route.get_untracked().inside() {
             self.route.set(Route::to(Place::Month));
             self.go(Route::to(Place::Month));
@@ -305,6 +318,11 @@ impl App {
         if self.user.with_untracked(Option::is_none) {
             return;
         }
+        let out = Route::to(Place::SignIn);
+        if self.route.get_untracked().place != Place::Scan {
+            self.route.set(out);
+            self.go(out);
+        }
         self.user.set(None);
         self.sheet.set(None);
         self.filter.set(Filter::default());
@@ -316,8 +334,9 @@ impl App {
         self.bills.clear();
         self.slips.clear();
         self.words.clear();
+        self.security.clear();
+        self.devices.clear();
         set_theme("system");
-        self.go(Route::to(Place::SignIn));
     }
 
     pub fn say(self, text: impl Into<String>) {
@@ -385,18 +404,23 @@ impl Deed {
     }
 
     pub fn run_once<T: DeserializeOwned + 'static>(self, method: &'static str, path: String, body: Body, key: Option<String>, done: impl FnOnce(T) + 'static) {
+        let work = async move {
+            let text = net::text(method, &path, body, key.as_deref()).await?;
+            serde_json::from_str::<T>(if text.is_empty() { "null" } else { &text }).map_err(|_| Fault::offline())
+        };
+        self.follow(work, done);
+    }
+
+    pub fn follow<T: 'static>(self, work: impl Future<Output = Result<T, Fault>> + 'static, done: impl FnOnce(T) + 'static) {
         if self.busy.get_untracked() {
             return;
         }
         self.busy.set(true);
         self.fault.set(None);
         spawn_local(async move {
-            let reply = net::text(method, &path, body, key.as_deref()).await;
+            let reply = work.await;
             let _ = self.busy.try_set(false);
-            match reply.and_then(|text| {
-                let text = if text.is_empty() { "null".to_string() } else { text };
-                serde_json::from_str::<T>(&text).map_err(|_| Fault::offline())
-            }) {
+            match reply {
                 Ok(v) => done(v),
                 Err(f) => {
                     if f.status == 401 && f.code == "signed_out" {
@@ -411,8 +435,12 @@ impl Deed {
     }
 }
 
+pub fn matches_media(query: &str) -> bool {
+    window().match_media(query).ok().flatten().is_some_and(|m| m.matches())
+}
+
 pub fn moving() -> bool {
-    !window().match_media("(prefers-reduced-motion: reduce)").ok().flatten().is_some_and(|m| m.matches())
+    !matches_media("(prefers-reduced-motion: reduce)")
 }
 
 pub fn set_theme(theme: &str) {

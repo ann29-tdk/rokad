@@ -19,6 +19,7 @@ import (
 
 	"rokad/internal/auth"
 	"rokad/internal/cal"
+	"rokad/internal/device"
 	"rokad/internal/mail"
 	"rokad/internal/store"
 )
@@ -30,6 +31,7 @@ type Config struct {
 	VerifyEmail bool
 	Mail        mail.Sender
 	AwaitMail   bool
+	Places      bool
 	Hops        int
 	PerMinute   int
 	Zone        *time.Location
@@ -50,9 +52,13 @@ type Server struct {
 	calls   *limiter
 	tries   tally
 	misses  tally
+	guesses tally
+	asks    tally
 	mails   tally
+	notices tally
 	samples tally
 	hashing chan struct{}
+	postman chan struct{}
 	decoy   string
 	posted  sync.Map
 	letters sync.WaitGroup
@@ -64,7 +70,7 @@ const (
 	quarter     = 15 * time.Minute
 	callTime    = 20 * time.Second
 	sessionLife = 30 * 24 * time.Hour
-	sessionStep = 12 * time.Hour
+	sessionStep = time.Hour
 )
 
 func New(st *store.Store, cfg Config) (*Server, error) {
@@ -89,9 +95,13 @@ func New(st *store.Store, cfg Config) (*Server, error) {
 		calls:   newLimiter(cfg.PerMinute, time.Minute, cfg.Now),
 		tries:   tally{st, "tries", 40, quarter, cfg.Now},
 		misses:  tally{st, "misses", 8, quarter, cfg.Now},
+		guesses: tally{st, "guesses", 10, quarter, cfg.Now},
+		asks:    tally{st, "asks", 60, quarter, cfg.Now},
 		mails:   tally{st, "mails", 20, time.Hour, cfg.Now},
+		notices: tally{st, "notices", 30, time.Hour, cfg.Now},
 		samples: tally{st, "samples", 10, time.Hour, cfg.Now},
 		hashing: make(chan struct{}, runtime.NumCPU()),
+		postman: make(chan struct{}, 1),
 	}
 	s.pace.Store(int64(900 * time.Millisecond))
 	guard := http.NewCrossOriginProtection()
@@ -219,7 +229,15 @@ func (s *Server) endpoint(route Route) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), callTime)
 		defer cancel()
 		r = r.WithContext(ctx)
-		c := &call{w: w, r: r, ip: s.address(r), today: cal.DateOf(s.now().In(s.cfg.Zone))}
+		c := &call{w: w, r: r, ip: s.address(r), today: cal.DateOf(s.now().In(s.cfg.Zone)), device: device.Name(r.UserAgent())}
+		if s.cfg.Places {
+			c.place = device.Place(r.Header)
+		}
+		defer func() {
+			if c.posted && !s.cfg.AwaitMail {
+				s.deliverSoon(ctx)
+			}
+		}()
 		if wait, ok := s.calls.take(c.ip); !ok {
 			writeError(w, tooMany(wait))
 			return

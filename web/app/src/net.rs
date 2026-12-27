@@ -1,10 +1,29 @@
 use rokad_core::api::{Fault, FaultBody};
 use serde::de::DeserializeOwned;
+use std::cell::Cell;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Headers, RequestInit, Response};
 
 const PATIENCE: u32 = 90_000;
+
+thread_local! {
+    static HEARD: Cell<f64> = const { Cell::new(0.0) };
+}
+
+pub fn silence() -> f64 {
+    js_sys::Date::now() - HEARD.get()
+}
+
+fn post_letters() {
+    let init = RequestInit::new();
+    init.set_method("POST");
+    let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &JsValue::TRUE);
+    let sent = leptos::prelude::window().fetch_with_str_and_init("/api/letters", &init);
+    leptos::task::spawn_local(async move {
+        let _ = JsFuture::from(sent).await;
+    });
+}
 
 pub enum Body {
     None,
@@ -36,8 +55,12 @@ pub async fn text(method: &str, path: &str, body: Body, key: Option<&str>) -> Re
     init.set_headers(&headers);
     let reply = JsFuture::from(leptos::prelude::window().fetch_with_str_and_init(path, &init)).await.map_err(lost)?;
     let reply: Response = reply.unchecked_into();
+    if reply.headers().has("X-Letters").unwrap_or(false) {
+        post_letters();
+    }
     let text = JsFuture::from(reply.text().map_err(lost)?).await.map_err(lost)?.as_string().unwrap_or_default();
     if reply.ok() {
+        HEARD.set(js_sys::Date::now());
         return Ok(text);
     }
     let mut fault = serde_json::from_str::<FaultBody>(&text).map(|b| b.error).unwrap_or_else(|_| Fault::offline());

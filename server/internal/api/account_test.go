@@ -243,7 +243,7 @@ func TestForgot(t *testing.T) {
 		ticket, code := a.str("ticket"), l.lastCode()
 		c.post("/api/forgot/confirm", object2{"ticket": ticket, "code": code, "password": "short"}).fails(422, "invalid", "password")
 		c.post("/api/join/confirm", object2{"ticket": ticket, "code": code}).fails(410, "start_again")
-		c.post("/api/forgot/confirm", object2{"ticket": ticket, "code": code, "password": "a new long password"}).is(200).wants("name", "asha")
+		c.post("/api/forgot/confirm", object2{"ticket": ticket, "code": code, "password": "a new long password"}).is(200).wants("user.name", "asha", "second", nil)
 		c.get("/api/start").wants("user.name", "asha")
 		here.send("GET", "/api/slips", nil).fails(401, "signed_out")
 		l.client().post("/api/sign-in", object2{"email": "asha@example.com", "password": pass}).fails(401, "wrong_login")
@@ -274,7 +274,7 @@ func TestSignIn(t *testing.T) {
 		l.join("asha")
 		c := l.client()
 		c.post("/api/sign-in", object2{"email": "", "password": ""}).fails(422, "invalid", "email", "password")
-		c.post("/api/sign-in", object2{"email": " ASHA@example.com", "password": pass}).is(200).wants("name", "asha")
+		c.post("/api/sign-in", object2{"email": " ASHA@example.com", "password": pass}).is(200).wants("user.name", "asha", "second", nil)
 		c.get("/api/slips")
 		c.post("/api/sign-out", nil).is(204)
 		c.send("GET", "/api/slips", nil).fails(401, "signed_out")
@@ -300,6 +300,8 @@ func TestTriesPerAddress(t *testing.T) {
 		c.post("/api/join", object2{"name": "A", "email": "y@example.com", "password": pass}).fails(429, "too_many")
 		c.post("/api/join/confirm", object2{"ticket": "x", "code": "123456"}).fails(429, "too_many")
 		c.post("/api/forgot/confirm", object2{"ticket": "x", "code": "123456", "password": pass}).fails(429, "too_many")
+		c.post("/api/sign-in/second", object2{"ticket": "x", "code": "123456"}).fails(429, "too_many")
+		c.post("/api/sign-in/passkey/confirm", object2{"id": "eA", "client_data": "eA", "authenticator_data": "eA", "signature": "eA", "user_handle": ""}).fails(429, "too_many")
 	})
 }
 
@@ -391,15 +393,28 @@ func TestCloseAccount(t *testing.T) {
 		bill := c.post("/api/bills", object2{"name": "Rent", "amount": 100, "day": 1}).is(201).str("id")
 		c.post("/api/bills/"+bill+"/pay", object2{"month": "2026-12"}).is(201)
 		other.spend(20, "2026-12-03", "Tea", nil)
-		c.post("/api/me/close", object2{"password": "wrong"}).fails(422, "invalid", "password")
-		for range 7 {
-			c.post("/api/me/close", object2{"password": "wrong"}).fails(422, "invalid", "password")
+		c.post("/api/me/close", object2{"password": pass}).fails(422, "invalid", "code", "ticket")
+		a := c.post("/api/me/close/code", nil).is(202).wants("email", "asha@example.com")
+		ticket, code := a.str("ticket"), l.lastCode()
+		if letter := l.lastLetter("asha@example.com", code+" is your code to delete your Rokad account"); !strings.Contains(letter.Text, "Hello asha,") {
+			t.Errorf("the letter says %q", letter.Text)
 		}
-		c.post("/api/me/close", object2{"password": pass}).fails(429, "too_many")
-		l.clock.add(quarter)
-		c.post("/api/me/close", object2{"password": pass}).is(204)
-		c.send("GET", "/api/slips", nil).fails(401, "signed_out")
-		for table, want := range map[string]int{"users": 1, "sessions": 1, "slips": 0, "goals": 0, "bills": 0, "marks": 0, "categories": 8, "entries": 1} {
+		other.post("/api/me/close", object2{"ticket": ticket, "code": other.closeCode()}).fails(422, "wrong_code", "code")
+		c.post("/api/me/close", object2{"ticket": ticket, "code": other.closeCode()}).fails(422, "wrong_code", "code")
+		c.get("/api/slips")
+		l.clock.add(codeCooldown)
+		c.post("/api/me/close/resend", object2{"ticket": ticket}).is(202)
+		code = l.lastCode()
+		stolen := other.post("/api/me/close/code", nil).is(202).str("ticket")
+		c.post("/api/me/close", object2{"ticket": stolen, "code": l.lastCode()}).fails(410, "start_again")
+		c.post("/api/me/close", object2{"ticket": ticket, "code": code}).is(204)
+		c.isOut()
+		letter := l.lastLetter("asha@example.com", "Your Rokad account is deleted")
+		if !strings.Contains(letter.Text, "Time: 17 December 2026, 11:30 am IST") {
+			t.Errorf("the last letter says %q", letter.Text)
+		}
+		c.post("/api/sign-in", object2{"email": "asha@example.com", "password": pass}).fails(401, "wrong_login")
+		for table, want := range map[string]int{"users": 1, "sessions": 1, "slips": 0, "goals": 0, "bills": 0, "marks": 0, "categories": 8, "entries": 1, "letters": 0} {
 			var n int
 			if err := l.app.store.DB().QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != want {
 				t.Errorf("%s has %d rows after closing, want %d, %v", table, n, want, err)
@@ -411,6 +426,59 @@ func TestCloseAccount(t *testing.T) {
 	})
 }
 
+func (c *client) closeCode() string {
+	c.l.t.Helper()
+	c.post("/api/me/close/code", nil).is(202)
+	return c.l.lastCode()
+}
+
+func TestCloseAccountLimits(t *testing.T) {
+	each(t, func(t *testing.T, l *lab) {
+		c := l.join("asha")
+		l.mail.fail(true)
+		c.post("/api/me/close/code", nil).fails(502, "mail_failed")
+		l.mail.fail(false)
+		ticket := c.post("/api/me/close/code", nil).is(202).str("ticket")
+		code := l.lastCode()
+		wrong := "111111"
+		if code == wrong {
+			wrong = "222222"
+		}
+		c.post("/api/me/close/resend", object2{"ticket": ticket}).fails(429, "too_many")
+		for range codeTries - 1 {
+			c.post("/api/me/close", object2{"ticket": ticket, "code": wrong}).fails(422, "wrong_code")
+		}
+		c.post("/api/me/close", object2{"ticket": ticket, "code": wrong}).fails(410, "code_expired")
+		c.post("/api/me/close", object2{"ticket": ticket, "code": code}).fails(410, "code_expired")
+		c.post("/api/me/close/resend", object2{"ticket": "unknown"}).fails(410, "start_again")
+		c.post("/api/me/close/resend", object2{"ticket": ""}).fails(422, "invalid", "ticket")
+		l.clock.add(time.Minute)
+		l.mail.fail(true)
+		c.post("/api/me/close/resend", object2{"ticket": ticket}).fails(502, "mail_failed")
+		l.mail.fail(false)
+		for range hourlyMails - 2 {
+			c.post("/api/me/close/code", nil).is(202)
+		}
+		c.post("/api/me/close/code", nil).fails(429, "too_many")
+		c.get("/api/slips")
+	})
+}
+
+func TestCloseAccountWithoutMail(t *testing.T) {
+	each(t, func(t *testing.T, l *lab) {
+		c := l.client()
+		c.post("/api/join", object2{"name": "Asha", "email": "asha@example.com", "password": pass}).is(202)
+		c.post("/api/me/close/code", nil).fails(502, "mail_failed")
+		for range 8 {
+			c.post("/api/me/close", object2{"password": "wrong"}).fails(422, "invalid", "password")
+		}
+		c.post("/api/me/close", object2{"password": pass}).fails(429, "too_many")
+		l.clock.add(quarter)
+		c.post("/api/me/close", object2{"password": pass}).is(204)
+		c.isOut()
+	}, func(c *Config) { c.VerifyEmail, c.Mail = false, nil })
+}
+
 func TestSample(t *testing.T) {
 	each(t, func(t *testing.T, l *lab) {
 		c := l.client()
@@ -420,6 +488,11 @@ func TestSample(t *testing.T) {
 			t.Errorf("the sample month is thin: %s", m.Raw)
 		}
 		c.post("/api/me/password", object2{"current": "none", "password": "another long one"}).fails(403, "sample_account")
+		c.post("/api/me/close/code", nil).fails(403, "sample_account")
+		c.post("/api/sign-out-others", nil).is(204)
+		if n := len(l.mail.all()); n != 0 {
+			t.Errorf("a sample book sent %d letters", n)
+		}
 		l.clock.add(sampleLife + time.Minute)
 		c.send("GET", "/api/slips", nil).fails(401, "signed_out")
 		if err := l.app.Sweep(t.Context()); err != nil {

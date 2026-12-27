@@ -1,5 +1,6 @@
 mod net;
 mod pages;
+mod passkey;
 mod route;
 mod state;
 mod ui;
