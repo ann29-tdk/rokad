@@ -27,7 +27,7 @@ func TestSettings(t *testing.T) {
 		{map[string]string{"MAIL_URL": "ftp://x"}, "use smtp, smtps or brevo"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
-			for _, name := range []string{"VERIFY_EMAIL", "MAIL_URL", "MAIL_FROM", "TRUSTED_HOPS", "TZ_NAME", "SIGNUPS"} {
+			for _, name := range []string{"VERIFY_EMAIL", "MAIL_URL", "MAIL_PASSWORD", "MAIL_FROM", "TRUSTED_HOPS", "TZ_NAME", "SIGNUPS"} {
 				t.Setenv(name, c.env[name])
 			}
 			_, err := settings(log)
@@ -43,11 +43,16 @@ func TestSettings(t *testing.T) {
 		if err != nil || cfg.VerifyEmail || !cfg.AwaitMail || cfg.Hops != 1 || cfg.Version != "0123456" {
 			t.Errorf("without a mail key got %+v, %v", cfg, err)
 		}
-		for address, on := range map[string]bool{"log:": true, "smtps://you@gmail.com:x@smtp.gmail.com": true, "smtps://": false, "my password": false, "smtp://apikey:x@smtp.example.com": false} {
+		for address, on := range map[string]bool{"log:": true, "smtps://you@gmail.com:x@smtp.gmail.com": true, "smtps://you@gmail.com@smtp.gmail.com": false, "smtps://": false, "my password": false, "smtp://apikey:x@smtp.example.com": false} {
 			t.Setenv("MAIL_URL", address)
 			if cfg, err = settings(log); err != nil || cfg.VerifyEmail != on || (cfg.Mail != nil) != on {
 				t.Errorf("with the mail address %q got %+v, %v", address, cfg, err)
 			}
+		}
+		t.Setenv("MAIL_URL", "smtps://you@gmail.com@smtp.gmail.com")
+		t.Setenv("MAIL_PASSWORD", "abcd efgh ijkl mnop")
+		if cfg, err = settings(log); err != nil || !cfg.VerifyEmail || cfg.Mail == nil {
+			t.Errorf("with a password of its own got %+v, %v", cfg, err)
 		}
 		t.Setenv("VERIFY_EMAIL", "on")
 		t.Setenv("MAIL_URL", "my password")

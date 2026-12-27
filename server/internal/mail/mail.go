@@ -36,7 +36,7 @@ type Sender interface {
 
 const timeout = 12 * time.Second
 
-func Open(rawURL, from string, log *slog.Logger) (Sender, error) {
+func Open(rawURL, password, from string, log *slog.Logger) (Sender, error) {
 	rawURL = strings.Join(strings.Fields(rawURL), "")
 	if rawURL == "" {
 		return nil, nil
@@ -59,14 +59,17 @@ func Open(rawURL, from string, log *slog.Logger) (Sender, error) {
 		return nil, errors.New("MAIL_FROM must look like Rokad <you@example.com>")
 	}
 	if u.Scheme != "brevo" {
-		return newSMTP(u, sender)
+		return newSMTP(u, password, sender)
 	}
 	key := u.Host
 	if u.User != nil {
 		key = u.User.Username()
 	}
 	if key == "" {
-		return nil, errors.New("MAIL_URL needs the key, as in brevo://KEY")
+		key = password
+	}
+	if key == "" {
+		return nil, errors.New("the key is missing, set MAIL_PASSWORD or write it as brevo://KEY")
 	}
 	return &Brevo{Key: key, From: sender, Endpoint: "https://api.brevo.com/v3/smtp/email", Client: &http.Client{Timeout: timeout}}, nil
 }
@@ -87,7 +90,7 @@ type SMTP struct {
 	Config   *tls.Config
 }
 
-func newSMTP(u *url.URL, from *netmail.Address) (Sender, error) {
+func newSMTP(u *url.URL, password string, from *netmail.Address) (Sender, error) {
 	host, port := u.Hostname(), u.Port()
 	if host == "" {
 		return nil, errors.New("MAIL_URL needs a host, as in smtp://user:pass@host:587")
@@ -101,8 +104,16 @@ func newSMTP(u *url.URL, from *netmail.Address) (Sender, error) {
 	}
 	s := &SMTP{Addr: net.JoinHostPort(host, port), Host: host, From: from, Implicit: implicit, Config: &tls.Config{ServerName: host}}
 	if u.User != nil {
-		pass, _ := u.User.Password()
-		s.Auth = smtp.PlainAuth("", u.User.Username(), pass, host)
+		if password == "" {
+			password, _ = u.User.Password()
+		}
+		if strings.HasSuffix(host, ".gmail.com") {
+			password = strings.ToLower(strings.Join(strings.Fields(password), ""))
+		}
+		if password == "" {
+			return nil, errors.New("the password of the mailbox is missing, set MAIL_PASSWORD")
+		}
+		s.Auth = smtp.PlainAuth("", u.User.Username(), password, host)
 	}
 	return s, nil
 }

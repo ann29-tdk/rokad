@@ -53,7 +53,7 @@ func parts(t *testing.T, raw string) (netmail.Header, []string) {
 func open(t *testing.T, scheme, user, password string, s *mailtest.Server) *SMTP {
 	t.Helper()
 	address := url.URL{Scheme: scheme, User: url.UserPassword(user, password), Host: s.Addr}
-	sender, err := Open(address.String(), "Rokad <book@example.com>", quiet())
+	sender, err := Open(address.String(), "", "Rokad <book@example.com>", quiet())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestBrevo(t *testing.T) {
 		io.WriteString(w, `{"messageId":"1"}`)
 	}))
 	defer api.Close()
-	sender, err := Open("brevo://xkeysib-123", "Rokad <book@example.com>", quiet())
+	sender, err := Open("brevo://xkeysib-123", "", "Rokad <book@example.com>", quiet())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,48 +138,57 @@ func TestBrevo(t *testing.T) {
 }
 
 func TestOpen(t *testing.T) {
-	if s, err := Open("", "", quiet()); s != nil || err != nil {
+	if s, err := Open("", "", "", quiet()); s != nil || err != nil {
 		t.Errorf("got %v, %v", s, err)
 	}
 	for _, bad := range [][2]string{{"http://x", "a@b.co"}, {"smtp://", "a@b.co"}, {"smtp://h:587", "nonsense"}, {"brevo://", "a@b.co"}, {"::", "a@b.co"}} {
-		if _, err := Open(bad[0], bad[1], quiet()); err == nil {
+		if _, err := Open(bad[0], "", bad[1], quiet()); err == nil {
 			t.Errorf("%v was accepted", bad)
 		}
 	}
 	var log bytes.Buffer
-	s, _ := Open("log:", "", slog.New(slog.NewTextHandler(&log, nil)))
+	s, _ := Open("log:", "", "", slog.New(slog.NewTextHandler(&log, nil)))
 	if s.Send(t.Context(), AlreadyJoined("a@example.com", "A")) != nil || !strings.Contains(log.String(), "already has a cash book") {
 		t.Errorf("log is %s", log.String())
 	}
 }
 
 func TestMailboxAddress(t *testing.T) {
-	for _, address := range []string{
-		"smtps://you%40gmail.com:abcdefghijklmnop@smtp.gmail.com:465",
-		"smtps://you@gmail.com:abcdefghijklmnop@smtp.gmail.com:465",
-		" smtps://you@gmail.com:abcd efgh ijkl mnop@smtp.gmail.com\n",
-		"smtps://you@gmail.com:abcd\u00a0efgh\u00a0ijkl\u00a0mnop@smtp.gmail.com:465",
+	for _, c := range []struct{ address, password string }{
+		{"smtps://you@gmail.com@smtp.gmail.com:465", "abcdefghijklmnop"},
+		{"smtps://you@gmail.com@smtp.gmail.com:465", "Abcd efgh ijkl mnop"},
+		{"smtps://you@gmail.com@smtp.gmail.com", "abcd\u00a0efgh\u00a0ijkl\u00a0mnop"},
+		{"smtps://you@gmail.com:an old one@smtp.gmail.com", "abcd efgh ijkl mnop"},
+		{"smtps://you%40gmail.com:abcdefghijklmnop@smtp.gmail.com:465", ""},
+		{" smtps://you@gmail.com:abcd efgh ijkl mnop@smtp.gmail.com\n", ""},
 	} {
-		s, err := Open(address, "", quiet())
+		s, err := Open(c.address, c.password, "", quiet())
 		if err != nil {
-			t.Errorf("%q gave %v", address, err)
+			t.Errorf("%q gave %v", c, err)
 			continue
 		}
 		got := s.(*SMTP)
 		if got.Addr != "smtp.gmail.com:465" || !got.Implicit || got.From.String() != `"Rokad" <you@gmail.com>` {
-			t.Errorf("%q gave %+v", address, got)
+			t.Errorf("%q gave %+v", c, got)
 		}
 		_, secret, err := got.Auth.Start(&smtp.ServerInfo{Name: "smtp.gmail.com", TLS: true})
 		if err != nil || string(secret) != "\x00you@gmail.com\x00abcdefghijklmnop" {
-			t.Errorf("%q signs in with %q, %v", address, secret, err)
+			t.Errorf("%q signs in with %q, %v", c, secret, err)
 		}
 	}
-	if s, err := Open("smtp://you@gmail.com:x@smtp.gmail.com:587", "Khata <book@example.com>", quiet()); err != nil || s.(*SMTP).From.Address != "book@example.com" {
-		t.Errorf("a chosen sender gave %+v, %v", s, err)
+	s, err := Open("smtp://post@smtp.example.com:587", "Two Words", "Khata <book@example.com>", quiet())
+	if err != nil || s.(*SMTP).From.Address != "book@example.com" {
+		t.Fatalf("a chosen sender gave %+v, %v", s, err)
 	}
-	for _, address := range []string{"smtp://apikey:x@smtp.example.com:587", "brevo://KEY"} {
-		if s, err := Open(address, "", quiet()); s != nil || err == nil || !strings.Contains(err.Error(), "MAIL_FROM") {
-			t.Errorf("%q without a sender gave %v, %v", address, s, err)
+	if _, secret, _ := s.(*SMTP).Auth.Start(&smtp.ServerInfo{Name: "smtp.example.com", TLS: true}); string(secret) != "\x00post\x00Two Words" {
+		t.Errorf("another server gets %q", secret)
+	}
+	if s, err := Open("brevo:", "xkeysib-9", "book@example.com", quiet()); err != nil || s.(*Brevo).Key != "xkeysib-9" {
+		t.Errorf("a key of its own gave %+v, %v", s, err)
+	}
+	for address, missing := range map[string]string{"smtp://apikey:x@smtp.example.com:587": "MAIL_FROM", "brevo://KEY": "MAIL_FROM", "smtps://you@gmail.com@smtp.gmail.com": "MAIL_PASSWORD"} {
+		if s, err := Open(address, "", "", quiet()); s != nil || err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("%q without %s gave %v, %v", address, missing, s, err)
 		}
 	}
 }

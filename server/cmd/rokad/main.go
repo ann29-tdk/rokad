@@ -156,7 +156,7 @@ func settings(log *slog.Logger) (cfg api.Config, err error) {
 	}
 	var zoneErr, mailErr error
 	cfg.Zone, zoneErr = time.LoadLocation(env("TZ_NAME", "Asia/Kolkata"))
-	cfg.Mail, mailErr = mail.Open(env("MAIL_URL", ""), env("MAIL_FROM", ""), log)
+	cfg.Mail, mailErr = mail.Open(env("MAIL_URL", ""), env("MAIL_PASSWORD", ""), env("MAIL_FROM", ""), log)
 	problems = append(problems, zoneErr)
 	if env("VERIFY_EMAIL", verify) == "auto" {
 		cfg.VerifyEmail = cfg.Mail != nil
